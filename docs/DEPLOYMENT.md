@@ -360,7 +360,40 @@ source and checks it out, but does **not** rebuild `.next`, install dependencies
 running service. It refuses dependency changes before checkout. Its `build` also checks the migration
 ledger **before** touching `.next`, not merely before restart.
 
-For a deploy that includes a migration, the order with this revision is:
+#### Email-delivery mode release — migration 041
+
+This release-specific procedure supplements the general `prepare` → migration → `build` → `restart` sequence above. The read-only production baseline at `2026-11-28T15:15:21Z` had 40 ledger rows through `040_research_job_unique_name.sql`; `041_email_delivery_mode.sql` and its column were absent. Re-run the exact live checks immediately before each write; stop on any unexplained drift. The measured baseline is not permission to assume live remains unchanged.
+
+1. Run `cd / && sudo -n bash /home/growth/deploy/deploy.sh prepare`; independently verify the fresh dump and confirm the fetched checkout is the reviewed remote release, clean, while the service still serves the previous commit in Sandbox.
+2. Take and independently verify a second fresh dump immediately before the env-loaded migration command in **Applying migrations to production**. Require `Target: remote PostgreSQL / Supabase`; verify the full ledger moves from 40 to 41 rows and the new exact id is `041_email_delivery_mode.sql`, with no other pending migration. Use these read-only queries to verify schema and stored setting; do not write the mode directly in SQL.
+
+   ```sql
+   SELECT count(*) FROM _migrations;
+   SELECT id FROM _migrations ORDER BY id;
+   SELECT count(*) FROM _migrations WHERE id = '041_email_delivery_mode.sql';
+   -- expect 41 ledger rows and exactly one matching new migration.
+
+   SELECT column_name, data_type, is_nullable
+     FROM information_schema.columns
+    WHERE table_schema = 'public' AND table_name = 'workspace_settings'
+      AND column_name = 'email_delivery_mode';
+   -- expect exactly one row: email_delivery_mode | text | YES
+
+   SELECT pg_get_constraintdef(oid)
+     FROM pg_constraint
+    WHERE conrelid = 'public.workspace_settings'::regclass
+      AND conname = 'workspace_settings_email_delivery_mode_check';
+   -- expect exactly one CHECK admitting NULL and only 'sandbox' or 'live'.
+
+   SELECT email_delivery_mode FROM workspace_settings WHERE id = 'default';
+   -- expect NULL until the founder selects a mode; health remains Sandbox.
+   ```
+3. Immediately before `build`, confirm the workstation remote tip and server checkout are the reviewed full SHA and the server checkout is clean. Run `deploy.sh build` only after migration parity passes. Before `restart`, confirm no research run is active; if one is, defer restart until it finishes. Keep the research timer/service enabled; do not stop, cancel or disable it. Verify both health endpoints, served release identity, database, 41-row migration ledger, schema, Sandbox mode, service/timers and packet-defined counts/queues.
+4. Only after independent review, a fresh verified backup, and a fresh queue/campaign readback, change mode using the authenticated founder UI. Do not use the API or SQL. Stop if any queued/sending work or non-completed campaign exists; already-queued approved sends could flow after Live is selected. The mode change does not itself start a campaign or send mail; no test email, campaign action or email send is authorized as part of this release.
+
+#### Historical migration 039 rollout (2026-11-07)
+
+The numbered checklist and migration-specific expected values that follow document the earlier migration 039 deployment only. Do not use its 38→39 ledger expectation for the current 041 release or any future release; use a fresh release-specific baseline and schema readback.
 
 1. Verify the exact approved script bytes and sibling `SHA256SUMS` outside the checkout.
 2. Run `deploy.sh prepare`; verify the dump and expected checkout, and verify the existing `.next`
