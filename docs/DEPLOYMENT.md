@@ -281,11 +281,10 @@ values already supplied by `.growth.env`.
 Assert the target BEFORE it applies anything, and abort otherwise:
 
 ```bash
-sudo -n -u growth bash -c 'set -a; . /home/growth/.growth.env; set +a; python3 -c "import os,sys,urllib.parse; u=urllib.parse.urlparse(os.environ[\"DATABASE_URL\"]); print(\"  target:\", u.hostname, u.path); sys.exit(1) if (u.path.strip(chr(47)) != \"growth\" or u.hostname not in (\"127.0.0.1\",\"localhost\")) else None"'
+sudo -n -u growth bash -c 'set -a; . /home/growth/.growth.env; set +a; python3 -c "import os,sys,urllib.parse; u=urllib.parse.urlparse(os.environ.get(\"DATABASE_URL\",\"\")); host=(u.hostname or \"\").lower(); ok=u.scheme in (\"postgres\",\"postgresql\") and u.path.strip(chr(47)) == \"growth\" and (host.endswith(\".supabase.com\") or host.endswith(\".supabase.co\")); print(\"DATABASE_TARGET=\" + (\"approved_supabase_growth\" if ok else \"REFUSED\")); sys.exit(0 if ok else 1)"'
 ```
 
-Then confirm the run reports a Postgres target on `growth`. If it says PGlite, nothing was applied and the
-deployed code is running against a schema that cannot serve it - stop, load the environment, re-run.
+This read-only guard accepts only a PostgreSQL URL for database `growth` on a Supabase host (`.supabase.com` or `.supabase.co`). It prints a classification only; it does not print the URL, username or password. Missing `DATABASE_URL`, PGlite, loopback, another host or another database is a refusal. The migration runner's later `Target: remote PostgreSQL / Supabase` line is only a coarse marker that `DATABASE_URL` is present; require both checks. If either check refuses, stop before continuing.
 
 ### Check the ledger against the schema before any deploy
 
