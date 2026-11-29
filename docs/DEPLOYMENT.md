@@ -281,10 +281,10 @@ values already supplied by `.growth.env`.
 Assert the target BEFORE it applies anything, and abort otherwise:
 
 ```bash
-sudo -n -u growth bash -c 'set -a; . /home/growth/.growth.env; set +a; python3 -c "import os,sys,urllib.parse; u=urllib.parse.urlparse(os.environ.get(\"DATABASE_URL\",\"\")); host=(u.hostname or \"\").lower(); ok=u.scheme in (\"postgres\",\"postgresql\") and u.path.strip(chr(47)) == \"growth\" and (host.endswith(\".supabase.com\") or host.endswith(\".supabase.co\")); print(\"DATABASE_TARGET=\" + (\"approved_supabase_growth\" if ok else \"REFUSED\")); sys.exit(0 if ok else 1)"'
+sudo -n -u growth bash -c 'set -a; . /home/growth/.growth.env; set +a; cd /home/growth/app && node_modules/.bin/tsx scripts/check-database-target.ts'
 ```
 
-This read-only guard accepts only a PostgreSQL URL for database `growth` on a Supabase host (`.supabase.com` or `.supabase.co`). It prints a classification only; it does not print the URL, username or password. Missing `DATABASE_URL`, PGlite, loopback, another host or another database is a refusal. The migration runner's later `Target: remote PostgreSQL / Supabase` line is only a coarse marker that `DATABASE_URL` is present; require both checks. If either check refuses, stop before continuing.
+This read-only guard accepts a PostgreSQL URL for database `growth` on either same-server PostgreSQL (`localhost`, `127.0.0.1` or `::1`, port 5432) or an approved Supabase hostname (`.supabase.com` or `.supabase.co`). It prints only `DATABASE_TARGET=approved_local_growth` or `DATABASE_TARGET=approved_supabase_growth`; otherwise it prints `DATABASE_TARGET=REFUSED` and exits nonzero. It never prints the URL, username or password. PGlite, other hosts, another database or scheme, and nonstandard local ports are refused. The classification logic is covered by `tests/database-target.test.ts`. The migration runner's later `Target: remote PostgreSQL / Supabase` line is only a coarse marker that `DATABASE_URL` is present, even for a local PostgreSQL URL; require both checks. If either check refuses, stop before continuing.
 
 ### Check the ledger against the schema before any deploy
 
