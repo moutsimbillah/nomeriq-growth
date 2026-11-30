@@ -35,6 +35,9 @@ import {
   CAMPAIGN_FAILURE_CIRCUIT_BREAKER,
 } from "@/lib/services/campaigns";
 import { AppError } from "@/lib/utils";
+import { processQueuedSends, sendDraft } from "@/lib/services/email-sending";
+import { startCampaignExecutionRun } from "@/lib/services/campaign-execution-telemetry";
+import { recoverStrandedCampaignItems } from "@/lib/services/campaign-execution-recovery";
 import type { Category } from "@/lib/types";
 import { assessmentFor } from "./helpers/lead-assessment";
 
@@ -164,6 +167,77 @@ async function campaignRow(id: string) {
   const db = await getDb();
   const result = await db.query<any>(`SELECT * FROM campaigns WHERE id = $1`, [id]);
   return result.rows[0];
+}
+
+async function strandCampaignItem(campaignId: string, draftId: string): Promise<string> {
+  const db = await getDb();
+  const item = await db.query<{ id: string }>(
+    `UPDATE campaign_items SET status = 'sending', updated_at = now() - interval '10 minutes'
+      WHERE campaign_id = $1 AND draft_id = $2 RETURNING id`,
+    [campaignId, draftId],
+  );
+  if (!item.rows[0]) throw new Error("Campaign item fixture was not found.");
+  return item.rows[0].id;
+}
+
+async function insertRecoveryLedger(input: {
+  campaignId: string;
+  accountId: string;
+  prospectId: string;
+  draftId: string;
+  recipient: string;
+  status: "accepted" | "sandbox" | "uncertain" | "sending" | "queued";
+}): Promise<void> {
+  const db = await getDb();
+  await db.query(
+    `INSERT INTO outbound_sends
+       (id, draft_id, kind, recipient_email, subject, account_id, prospect_id, campaign_id,
+        idempotency_key, status, queued_at, completed_at)
+     VALUES ($1, $2, 'draft', $3, 'Recovery fixture', $4, $5, $6, $7, $8,
+       CASE WHEN $8 = 'queued' THEN now() - interval '1 minute' ELSE NULL END,
+       CASE WHEN $8 IN ('accepted', 'sandbox', 'uncertain') THEN now() ELSE NULL END)`,
+    [crypto.randomUUID(), input.draftId, input.recipient, input.accountId, input.prospectId,
+      input.campaignId, crypto.randomUUID(), input.status],
+  );
+}
+
+async function insertRecoveryAttempt(input: {
+  campaignId: string;
+  itemId: string;
+  draftId: string;
+  recipient: string;
+  status: "running" | "accepted" | "sandbox" | "uncertain";
+}): Promise<void> {
+  const db = await getDb();
+  await db.query(
+    `INSERT INTO campaign_send_attempts
+       (id, campaign_id, item_id, draft_id, attempt_number, status, recipient_email, message_id, finished_at)
+     VALUES ($1, $2, $3, $4, 1, $5, $6, $7, CASE WHEN $5 = 'running' THEN NULL ELSE now() END)`,
+    [crypto.randomUUID(), input.campaignId, input.itemId, input.draftId, input.status,
+      input.recipient, input.status === "accepted" || input.status === "sandbox" ? "<fixture@campaign-batch.test>" : null],
+  );
+}
+
+async function makeRecoveryCampaign(slug: string) {
+  const accountId = await newMailbox();
+  const draft = await makeDraft(
+    accountId,
+    `Recovery ${slug}`,
+    `recovery-${slug}.example`,
+    `hello@recovery-${slug}.example`,
+  );
+  await approveDraft(draft.draftId, state.userId);
+  const { id } = await createCampaign({
+    name: `Recovery ${slug}`,
+    draftIds: [draft.draftId],
+    accountId,
+    userId: state.userId,
+    authorize: true,
+    perMinuteCap: null,
+  });
+  state.campaigns.push(id);
+  await startCampaign(id, state.userId);
+  return { id, accountId, ...draft };
 }
 
 const MIGRATION = readFileSync("src/db/migrations/037_campaign_batch_pacing.sql", "utf8");
@@ -405,6 +479,18 @@ describe("server-side pacing", () => {
     expect((await campaignRow(id)).status).toBe("active");
     const queued = await db.query(`SELECT 1 FROM campaign_items WHERE campaign_id = $1 AND status = 'queued'`, [id]);
     expect(queued.rows).toHaveLength(1);
+    const waitingState = await db.query<any>(
+      `SELECT status, current_stage, current_action, waiting_reason_code, next_expected_at
+         FROM campaign_execution_state WHERE campaign_id = $1`,
+      [id],
+    );
+    expect(waitingState.rows[0]).toMatchObject({
+      status: "waiting",
+      current_stage: "pacing",
+      current_action: "wait",
+      waiting_reason_code: "campaign_pacing",
+    });
+    expect(waitingState.rows[0].next_expected_at).toBeTruthy();
 
     // the window passes (and the account's own interval with it): the campaign resumes and finishes
     await db.query(`UPDATE outbound_sends SET completed_at = now() - interval '2 minutes' WHERE campaign_id = $1`, [id]);
@@ -453,6 +539,7 @@ describe("server-side pacing", () => {
   });
 
   it("stops at the campaign's daily snapshot even with no per-minute cap", async () => {
+    const db = await getDb();
     const accountId = await newMailbox({ dailySendLimit: 1 });
     const d1 = await makeDraft(accountId, "Cb Daily One", "cb-daily-one.example", "hello@cb-daily-one.example");
     const d2 = await makeDraft(accountId, "Cb Daily Two", "cb-daily-two.example", "hello@cb-daily-two.example");
@@ -475,6 +562,12 @@ describe("server-side pacing", () => {
     expect(second.outcome).toBe("held");
     expect(second.message ?? "").toMatch(/snapshot|per workspace day/i);
     expect((await campaignRow(id)).status).toBe("active");
+    const dailyWait = await db.query<any>(
+      `SELECT waiting_reason_code, next_expected_at FROM campaign_execution_state WHERE campaign_id = $1`,
+      [id],
+    );
+    expect(dailyWait.rows[0].waiting_reason_code).toBe("campaign_pacing");
+    expect(dailyWait.rows[0].next_expected_at).toBeTruthy();
   });
 
   it("sends nothing before a future scheduled start", async () => {
@@ -523,13 +616,117 @@ describe("server-side pacing", () => {
     await startCampaign(id, state.userId);
 
     await setCampaignStatus(id, "paused");
-    await expect(processNextCampaignItem(id, state.userId)).rejects.toThrow(/not active/i);
+    await expect(processNextCampaignItem(id, state.userId)).resolves.toMatchObject({ outcome: "held" });
     expect((await db.query(`SELECT 1 FROM outbound_sends WHERE campaign_id = $1`, [id])).rows).toHaveLength(0);
 
     await setCampaignStatus(id, "cancelled");
-    await expect(processNextCampaignItem(id, state.userId)).rejects.toThrow(/not active/i);
+    await expect(processNextCampaignItem(id, state.userId)).resolves.toMatchObject({ outcome: "held" });
     expect((await db.query(`SELECT 1 FROM outbound_sends WHERE campaign_id = $1`, [id])).rows).toHaveLength(0);
   });
+});
+
+describe("controlled sandbox campaign runner acceptance", () => {
+  async function runSandboxCampaign(size: number) {
+    const db = await getDb();
+    const accountId = await newMailbox();
+    const drafts = [];
+    for (let index = 1; index <= size; index += 1) {
+      const draft = await makeDraft(
+        accountId,
+        `Sandbox recipient ${size}-${index}`,
+        `sandbox-run-${size}-${index}.example`,
+        `recipient-${index}@sandbox-run-${size}-${index}.test`,
+      );
+      drafts.push(draft);
+      // Fixture approval avoids exercising draft-review concurrency; runner acceptance starts approved.
+      await (await getDb()).query(
+        `UPDATE drafts SET status = 'approved', approved_at = now(), approved_by = $2 WHERE id = $1`,
+        [draft.draftId, state.userId],
+      );
+    }
+    expect(drafts).toHaveLength(size);
+    expect(new Set(drafts.map((draft) => draft.prospectId)).size, JSON.stringify(drafts)).toBe(size);
+    expect(new Set(drafts.map((draft) => draft.draftId)).size).toBe(size);
+    const { id } = await createCampaign({
+      name: `Sandbox runner ${size}`,
+      draftIds: drafts.map((draft) => draft.draftId),
+      accountId,
+      userId: state.userId,
+      authorize: true,
+      perMinuteCap: null,
+      batchSize: size,
+    });
+    state.campaigns.push(id);
+    const selected = await db.query<{ total: number; queued: number }>(
+      `SELECT count(*)::int AS total, count(*) FILTER (WHERE status = 'queued')::int AS queued
+         FROM campaign_items WHERE campaign_id = $1`,
+      [id],
+    );
+    expect(selected.rows[0]).toEqual({ total: size, queued: size });
+    await startCampaign(id, state.userId);
+    const callsBefore = transport.deliver.mock.calls.length;
+
+    const results = [];
+    for (let index = 0; index < size; index += 1) {
+      results.push(await runCampaign(id, state.userId));
+      if (index < size - 1) {
+        // Advance the persisted pacing clock by more than the mailbox's valid five-second minimum.
+        await db.query(
+          `UPDATE outbound_sends SET completed_at = now() - interval '6 seconds'
+            WHERE campaign_id = $1 AND status IN ('accepted', 'sandbox')`,
+          [id],
+        );
+      }
+    }
+    const result = {
+      status: results.at(-1)?.status,
+      sent: results.reduce((total, item) => total + item.sent, 0),
+      skipped: results.reduce((total, item) => total + item.skipped, 0),
+      failed: results.reduce((total, item) => total + item.failed, 0),
+    };
+    const progress = await campaignProgress(id);
+    const items = await db.query<{ status: string; draft_id: string }>(
+      `SELECT status, draft_id FROM campaign_items WHERE campaign_id = $1 ORDER BY position`,
+      [id],
+    );
+    const ledger = await db.query<{ status: string }>(
+      `SELECT status FROM outbound_sends WHERE campaign_id = $1 ORDER BY queued_at`,
+      [id],
+    );
+    const attempts = await db.query<{ status: string; recipient_email: string }>(
+      `SELECT status, recipient_email FROM campaign_send_attempts WHERE campaign_id = $1 ORDER BY attempt_number, recipient_email`,
+      [id],
+    );
+    return { result, progress, items: items.rows, ledger: ledger.rows, attempts: attempts.rows, calls: transport.deliver.mock.calls.length - callsBefore };
+  }
+
+  it("runs one approved synthetic recipient through sandbox and reconciles its outcome", async () => {
+    const run = await runSandboxCampaign(1);
+    expect(run.result).toMatchObject({ status: "completed", sent: 1, skipped: 0, failed: 0 });
+    expect(run.progress).toMatchObject({ sent: 1, skipped: 0, failed: 0, queued: 0 });
+    expect(run.items.map((item) => item.status)).toEqual(["sent"]);
+    expect(run.ledger).toHaveLength(1);
+    expect(run.ledger[0].status).toBe("sandbox");
+    expect(run.attempts).toHaveLength(1);
+    expect(run.attempts[0]).toMatchObject({ status: "sandbox", recipient_email: "recipient-1@sandbox-run-1-1.test" });
+    expect(run.calls).toBe(1);
+  });
+
+  it("runs several approved synthetic recipients through sandbox and reconciles every outcome", async () => {
+    const run = await runSandboxCampaign(3);
+    const recipients = [1, 2, 3].map((index) => `recipient-${index}@sandbox-run-3-${index}.test`);
+    expect(run.result).toMatchObject({ status: "completed", sent: 3, skipped: 0, failed: 0 });
+    expect(run.progress).toMatchObject({ sent: 3, skipped: 0, failed: 0, queued: 0 });
+    expect(run.items).toHaveLength(3);
+    expect(run.items.map((item) => item.status)).toEqual(["sent", "sent", "sent"]);
+    expect(run.ledger).toHaveLength(3);
+    expect(run.ledger.every((row) => row.status === "sandbox")).toBe(true);
+    expect(run.attempts).toHaveLength(3);
+    expect(run.attempts.map((attempt) => attempt.recipient_email).sort()).toEqual(recipients.sort());
+    expect(run.attempts.every((attempt) => attempt.status === "sandbox")).toBe(true);
+    expect(run.calls).toBe(3);
+  });
+
 });
 
 describe("the runner: per-item vs system failures", () => {
@@ -615,6 +812,20 @@ describe("the runner: per-item vs system failures", () => {
     const journal = await listCampaignJournal(id);
     expect(journal.filter((entry) => entry.level === "item_skipped")).toHaveLength(3);
     expect(journal.some((entry) => entry.level === "paused")).toBe(false);
+    const terminal = await db.query<any>(
+      `SELECT event_type, reason_code, reason, metadata, occurred_at
+         FROM campaign_execution_events
+        WHERE campaign_id = $1 AND event_type = 'campaign_completed'
+        ORDER BY occurred_at DESC LIMIT 1`,
+      [id],
+    );
+    expect(terminal.rows[0]).toMatchObject({
+      event_type: "campaign_completed",
+      reason_code: "queue_exhausted",
+      reason: "No queued campaign items remain; item outcomes are recorded individually.",
+      metadata: { sent: 0, failed: 0, skipped: 3, queued: 0 },
+    });
+    expect(terminal.rows[0].occurred_at).toBeTruthy();
 
     const progress = await campaignProgress(id);
     expect(progress.skipped).toBe(3);
@@ -656,6 +867,7 @@ describe("the runner: per-item vs system failures", () => {
 
     const journal = await listCampaignJournal(id);
     expect(journal.some((entry) => entry.level === "paused")).toBe(true);
+
     const failed = await db.query<{ n: number }>(
       `SELECT count(*)::int AS n FROM campaign_items WHERE campaign_id = $1 AND status = 'failed'`,
       [id],
@@ -795,6 +1007,359 @@ describe("the runner: per-item vs system failures", () => {
     expect(run.status).toBe("completed");
     expect(run.sent).toBe(1);
     expect((await listCampaignJournal(id)).some((entry) => entry.level === "resumed")).toBe(true);
+  });
+});
+
+describe("durable campaign execution ownership", () => {
+  it("holds overlapping invocations and releases the DB claim after the owner settles", async () => {
+    const db = await getDb();
+    const accountId = await newMailbox();
+    const draft = await makeDraft(accountId, "Serialized run", "serialized-run.example", "hello@serialized-run.example");
+    await approveDraft(draft.draftId, state.userId);
+    const { id } = await createCampaign({ name: "Serialized run", draftIds: [draft.draftId], accountId, userId: state.userId, authorize: true, perMinuteCap: null });
+    state.campaigns.push(id);
+    await startCampaign(id, state.userId);
+    let entered!: () => void;
+    let finish!: () => void;
+    const inTransport = new Promise<void>((resolve) => { entered = resolve; });
+    const transportGate = new Promise<void>((resolve) => { finish = resolve; });
+    transport.deliver.mockImplementationOnce(async () => { entered(); await transportGate; return { accepted: true }; });
+    const owner = runCampaign(id, state.userId, await startCampaignExecutionRun("founder_step"));
+    await inTransport;
+    const contender = await runCampaign(id, state.userId, await startCampaignExecutionRun("founder_step"));
+    expect(contender.status).toBe("held");
+    expect(contender.message).toMatch(/holds the execution lease/);
+    expect((await db.query(`SELECT campaign_id FROM campaign_execution_claims WHERE campaign_id=$1`, [id])).rows).toHaveLength(1);
+    finish();
+    await owner;
+    expect((await db.query(`SELECT campaign_id FROM campaign_execution_claims WHERE campaign_id=$1`, [id])).rows).toHaveLength(0);
+  });
+
+  it("does not claim another item after pause while the already claimed SMTP call settles", async () => {
+    const db = await getDb();
+    const accountId = await newMailbox();
+    const one = await makeDraft(accountId, "Pause first", "pause-first.example", "hello@pause-first.example");
+    const two = await makeDraft(accountId, "Pause second", "pause-second.example", "hello@pause-second.example");
+    await approveDraft(one.draftId, state.userId);
+    await approveDraft(two.draftId, state.userId);
+    const { id } = await createCampaign({ name: "Pause race", draftIds: [one.draftId, two.draftId], accountId, userId: state.userId, authorize: true, perMinuteCap: null });
+    state.campaigns.push(id);
+    await startCampaign(id, state.userId);
+    let entered!: () => void;
+    let finish!: () => void;
+    const inTransport = new Promise<void>((resolve) => { entered = resolve; });
+    const transportGate = new Promise<void>((resolve) => { finish = resolve; });
+    transport.deliver.mockImplementationOnce(async () => { entered(); await transportGate; return { accepted: true }; });
+    const run = runCampaign(id, state.userId, await startCampaignExecutionRun("founder_step"));
+    await inTransport;
+    await setCampaignStatus(id, "paused");
+    finish();
+    const result = await run;
+    expect(result.status).toBe("paused");
+    const items = await db.query<{ status: string; draft_id: string }>(`SELECT status, draft_id FROM campaign_items WHERE campaign_id=$1 ORDER BY position`, [id]);
+    expect(items.rows.find((item) => item.draft_id === one.draftId)?.status).toBe("sent");
+    expect(items.rows.find((item) => item.draft_id === two.draftId)?.status).toBe("queued");
+    expect(transport.deliver).toHaveBeenCalledTimes(1);
+    expect((await campaignRow(id)).status).toBe("paused");
+  });
+
+  it("holds overlapping direct item steps as well as full campaign runs", async () => {
+    const db = await getDb();
+    const accountId = await newMailbox();
+    const one = await makeDraft(accountId, "Manual first", "manual-first.example", "hello@manual-first.example");
+    const two = await makeDraft(accountId, "Manual second", "manual-second.example", "hello@manual-second.example");
+    await approveDraft(one.draftId, state.userId);
+    await approveDraft(two.draftId, state.userId);
+    const { id } = await createCampaign({ name: "Manual overlap", draftIds: [one.draftId, two.draftId], accountId, userId: state.userId, authorize: true, perMinuteCap: null });
+    state.campaigns.push(id);
+    await startCampaign(id, state.userId);
+    let entered!: () => void;
+    let finish!: () => void;
+    const inTransport = new Promise<void>((resolve) => { entered = resolve; });
+    const transportGate = new Promise<void>((resolve) => { finish = resolve; });
+    const callsBefore = transport.deliver.mock.calls.length;
+    transport.deliver.mockImplementationOnce(async () => { entered(); await transportGate; return { accepted: true }; });
+    const owner = processNextCampaignItem(id, state.userId);
+    await inTransport;
+    const contender = await processNextCampaignItem(id, state.userId);
+    expect(contender.outcome).toBe("held");
+    finish();
+    expect((await owner).outcome).toBe("sent");
+    expect(transport.deliver.mock.calls.length - callsBefore).toBe(1);
+    const items = await db.query<{ status: string; draft_id: string }>(`SELECT status, draft_id FROM campaign_items WHERE campaign_id=$1 ORDER BY position`, [id]);
+    expect(items.rows.find((item) => item.draft_id === one.draftId)?.status).toBe("sent");
+    expect(items.rows.find((item) => item.draft_id === two.draftId)?.status).toBe("queued");
+  });
+
+  it("keeps the in-flight send after cancellation and skips future claims", async () => {
+    const db = await getDb();
+    const accountId = await newMailbox();
+    const one = await makeDraft(accountId, "Cancel first", "cancel-first.example", "hello@cancel-first.example");
+    const two = await makeDraft(accountId, "Cancel second", "cancel-second.example", "hello@cancel-second.example");
+    await approveDraft(one.draftId, state.userId);
+    await approveDraft(two.draftId, state.userId);
+    const { id } = await createCampaign({ name: "Cancel race", draftIds: [one.draftId, two.draftId], accountId, userId: state.userId, authorize: true, perMinuteCap: null });
+    state.campaigns.push(id);
+    await startCampaign(id, state.userId);
+    let entered!: () => void;
+    let finish!: () => void;
+    const inTransport = new Promise<void>((resolve) => { entered = resolve; });
+    const transportGate = new Promise<void>((resolve) => { finish = resolve; });
+    const callsBefore = transport.deliver.mock.calls.length;
+    transport.deliver.mockImplementationOnce(async () => { entered(); await transportGate; return { accepted: true }; });
+    const run = runCampaign(id, state.userId, await startCampaignExecutionRun("founder_step"));
+    await inTransport;
+    await setCampaignStatus(id, "cancelled");
+    finish();
+    const result = await run;
+    expect(result.status).toBe("cancelled");
+    const items = await db.query<{ status: string; draft_id: string }>(`SELECT status, draft_id FROM campaign_items WHERE campaign_id=$1 ORDER BY position`, [id]);
+    expect(items.rows.find((item) => item.draft_id === one.draftId)?.status).toBe("sent");
+    expect(items.rows.find((item) => item.draft_id === two.draftId)?.status).toBe("skipped");
+    expect(transport.deliver.mock.calls.length - callsBefore).toBe(1);
+    expect((await campaignRow(id)).status).toBe("cancelled");
+  });
+});
+
+describe("campaign send-attempt telemetry", () => {
+  it("records sender provenance and uncertain SMTP outcome without resending on retry", async () => {
+    const db = await getDb();
+    const accountId = await newMailbox();
+    const draft = await makeDraft(accountId, "Uncertain Send", "uncertain-send.example", "hello@uncertain-send.example");
+    await approveDraft(draft.draftId, state.userId);
+    const { id } = await createCampaign({
+      name: "Uncertain telemetry",
+      draftIds: [draft.draftId],
+      accountId,
+      userId: state.userId,
+      authorize: true,
+      perMinuteCap: null,
+    });
+    state.campaigns.push(id);
+    await startCampaign(id, state.userId);
+
+    const callsBefore = transport.deliver.mock.calls.length;
+    transport.deliver.mockImplementationOnce(async () => {
+      throw new EmailDeliveryError(
+        "Connection ended after submission for hello@uncertain-send.example token=sensitive-token",
+        false,
+        "ETIMEDOUT",
+      );
+    });
+    const executionRunId = await startCampaignExecutionRun("founder_step");
+    const outcome = await processNextCampaignItem(id, state.userId, executionRunId);
+
+    expect(outcome.outcome).toBe("sent");
+    const attempt = await db.query<any>(
+      `SELECT status, run_id, sender_email, sender_name, recipient_email, message_id, smtp_response, error_summary
+         FROM campaign_send_attempts WHERE campaign_id = $1`,
+      [id],
+    );
+    expect(attempt.rows).toHaveLength(1);
+    expect(attempt.rows[0]).toMatchObject({
+      status: "uncertain",
+      run_id: executionRunId,
+      sender_name: "Batch Test",
+      recipient_email: "hello@uncertain-send.example",
+      smtp_response: "SMTP response received",
+    });
+    expect(attempt.rows[0].sender_email).toMatch(/@campaign-batch\.test$/);
+    expect(attempt.rows[0].message_id).toBeTruthy();
+    expect(attempt.rows[0].error_summary).not.toContain("hello@uncertain-send.example");
+    expect(attempt.rows[0].error_summary).not.toContain("sensitive-token");
+
+    const retry = await sendDraft({
+      draftId: draft.draftId,
+      accountId,
+      campaignId: id,
+      actorUserId: state.userId,
+      campaignExecutionRunId: executionRunId,
+    });
+    expect(retry).toMatchObject({ status: "uncertain", alreadySent: true });
+    expect(transport.deliver.mock.calls.length - callsBefore).toBe(1);
+    const ledger = await db.query<{ status: string }>(`SELECT status FROM outbound_sends WHERE draft_id=$1`, [draft.draftId]);
+    expect(ledger.rows[0].status).toBe("uncertain");
+  });
+});
+
+describe("campaign recovery after interrupted execution", () => {
+  it("requeues and sends once only when no outbound ledger or SMTP attempt exists", async () => {
+    const db = await getDb();
+    const campaign = await makeRecoveryCampaign("pre-transport");
+    await strandCampaignItem(campaign.id, campaign.draftId);
+    const callsBefore = transport.deliver.mock.calls.length;
+
+    const result = await runCampaign(campaign.id, state.userId);
+
+    expect(result).toMatchObject({ status: "completed", sent: 1, failed: 0 });
+    expect(transport.deliver.mock.calls.length - callsBefore).toBe(1);
+    expect((await db.query<{ status: string }>(
+      `SELECT status FROM campaign_items WHERE campaign_id = $1 AND draft_id = $2`,
+      [campaign.id, campaign.draftId],
+    )).rows[0].status).toBe("sent");
+    await expect(recoverStrandedCampaignItems(campaign.id)).resolves.toEqual({
+      requeued: 0, reconciled: 0, held: 0, sent: 0, failed: 0, skipped: 0,
+    });
+    expect(transport.deliver.mock.calls.length - callsBefore).toBe(1);
+  });
+
+  it("reconciles accepted ledger evidence to sent and makes repeat recovery a no-op", async () => {
+    const db = await getDb();
+    const campaign = await makeRecoveryCampaign("accepted-ledger");
+    const itemId = await strandCampaignItem(campaign.id, campaign.draftId);
+    await insertRecoveryLedger({
+      campaignId: campaign.id,
+      accountId: campaign.accountId,
+      prospectId: campaign.prospectId,
+      draftId: campaign.draftId,
+      recipient: "hello@recovery-accepted-ledger.example",
+      status: "accepted",
+    });
+    await insertRecoveryAttempt({
+      campaignId: campaign.id,
+      itemId,
+      draftId: campaign.draftId,
+      recipient: "hello@recovery-accepted-ledger.example",
+      status: "accepted",
+    });
+    const callsBefore = transport.deliver.mock.calls.length;
+
+    const result = await runCampaign(campaign.id, state.userId);
+
+    expect(result).toMatchObject({ status: "completed", sent: 1, failed: 0 });
+    expect((await db.query<{ status: string }>(
+      `SELECT status FROM campaign_items WHERE campaign_id = $1 AND draft_id = $2`,
+      [campaign.id, campaign.draftId],
+    )).rows[0].status).toBe("sent");
+    await expect(recoverStrandedCampaignItems(campaign.id)).resolves.toEqual({
+      requeued: 0, reconciled: 0, held: 0, sent: 0, failed: 0, skipped: 0,
+    });
+    expect(transport.deliver.mock.calls.length - callsBefore).toBe(0);
+  });
+
+  it("holds uncertain ledger evidence for review and never queues or sends it again", async () => {
+    const db = await getDb();
+    const campaign = await makeRecoveryCampaign("uncertain-ledger");
+    const itemId = await strandCampaignItem(campaign.id, campaign.draftId);
+    await insertRecoveryLedger({
+      campaignId: campaign.id,
+      accountId: campaign.accountId,
+      prospectId: campaign.prospectId,
+      draftId: campaign.draftId,
+      recipient: "hello@recovery-uncertain-ledger.example",
+      status: "uncertain",
+    });
+    await insertRecoveryAttempt({
+      campaignId: campaign.id,
+      itemId,
+      draftId: campaign.draftId,
+      recipient: "hello@recovery-uncertain-ledger.example",
+      status: "uncertain",
+    });
+    const callsBefore = transport.deliver.mock.calls.length;
+
+    const result = await runCampaign(campaign.id, state.userId);
+    const item = await db.query<{ status: string; error: string | null }>(
+      `SELECT status, error FROM campaign_items WHERE campaign_id = $1 AND draft_id = $2`,
+      [campaign.id, campaign.draftId],
+    );
+    const retry = await sendDraft({ draftId: campaign.draftId, accountId: campaign.accountId, campaignId: campaign.id, actorUserId: state.userId });
+    const queue = await processQueuedSends();
+
+    expect(result).toMatchObject({ status: "completed", sent: 0, failed: 1 });
+    expect(item.rows[0].status).toBe("failed");
+    expect(item.rows[0].error).toMatch(/manual review/i);
+    expect(retry).toMatchObject({ status: "uncertain", alreadySent: true });
+    expect(queue).toMatchObject({ due: 0, sent: 0 });
+    await expect(recoverStrandedCampaignItems(campaign.id)).resolves.toEqual({
+      requeued: 0, reconciled: 0, held: 0, sent: 0, failed: 0, skipped: 0,
+    });
+    expect(transport.deliver.mock.calls.length - callsBefore).toBe(0);
+  });
+
+  it("reconciles sandbox ledger and attempt evidence without transport", async () => {
+    const db = await getDb();
+    const campaign = await makeRecoveryCampaign("sandbox-ledger");
+    const itemId = await strandCampaignItem(campaign.id, campaign.draftId);
+    await insertRecoveryLedger({
+      campaignId: campaign.id,
+      accountId: campaign.accountId,
+      prospectId: campaign.prospectId,
+      draftId: campaign.draftId,
+      recipient: "hello@recovery-sandbox-ledger.example",
+      status: "sandbox",
+    });
+    await insertRecoveryAttempt({
+      campaignId: campaign.id,
+      itemId,
+      draftId: campaign.draftId,
+      recipient: "hello@recovery-sandbox-ledger.example",
+      status: "sandbox",
+    });
+    const callsBefore = transport.deliver.mock.calls.length;
+
+    const result = await runCampaign(campaign.id, state.userId);
+    const item = await db.query<{ status: string }>(
+      `SELECT status FROM campaign_items WHERE campaign_id = $1 AND draft_id = $2`,
+      [campaign.id, campaign.draftId],
+    );
+
+    expect(result).toMatchObject({ status: "completed", sent: 1, failed: 0 });
+    expect(item.rows[0].status).toBe("sent");
+    await expect(recoverStrandedCampaignItems(campaign.id)).resolves.toEqual({
+      requeued: 0, reconciled: 0, held: 0, sent: 0, failed: 0, skipped: 0,
+    });
+    expect(transport.deliver.mock.calls.length - callsBefore).toBe(0);
+  });
+
+  it("blocks a stale queued ledger from the global queue drain", async () => {
+    const db = await getDb();
+    const campaign = await makeRecoveryCampaign("stale-queue");
+    await strandCampaignItem(campaign.id, campaign.draftId);
+    await insertRecoveryLedger({
+      campaignId: campaign.id,
+      accountId: campaign.accountId,
+      prospectId: campaign.prospectId,
+      draftId: campaign.draftId,
+      recipient: "hello@recovery-stale-queue.example",
+      status: "queued",
+    });
+    const callsBefore = transport.deliver.mock.calls.length;
+
+    const result = await runCampaign(campaign.id, state.userId);
+    const ledger = await db.query<{ status: string }>(`SELECT status FROM outbound_sends WHERE draft_id = $1`, [campaign.draftId]);
+    const queue = await processQueuedSends();
+    await expect(sendDraft({ draftId: campaign.draftId, accountId: campaign.accountId, campaignId: campaign.id, actorUserId: state.userId }))
+      .rejects.toMatchObject({ code: "send_blocked" });
+
+    expect(result).toMatchObject({ status: "completed", sent: 0, failed: 1 });
+    expect(ledger.rows[0].status).toBe("blocked");
+    expect(queue).toMatchObject({ due: 0, sent: 0 });
+    expect(transport.deliver.mock.calls.length - callsBefore).toBe(0);
+  });
+
+  it("turns a stranded attempt without its ledger into an uncertain no-retry guard", async () => {
+    const db = await getDb();
+    const campaign = await makeRecoveryCampaign("attempt-only");
+    const itemId = await strandCampaignItem(campaign.id, campaign.draftId);
+    await insertRecoveryAttempt({
+      campaignId: campaign.id,
+      itemId,
+      draftId: campaign.draftId,
+      recipient: "hello@recovery-attempt-only.example",
+      status: "running",
+    });
+    const callsBefore = transport.deliver.mock.calls.length;
+
+    const result = await runCampaign(campaign.id, state.userId);
+    const attempt = await db.query<{ status: string }>(`SELECT status FROM campaign_send_attempts WHERE item_id = $1`, [itemId]);
+    await expect(sendDraft({ draftId: campaign.draftId, accountId: campaign.accountId, campaignId: campaign.id, actorUserId: state.userId }))
+      .rejects.toMatchObject({ code: "send_in_progress" });
+
+    expect(result).toMatchObject({ status: "completed", sent: 0, failed: 1 });
+    expect(attempt.rows[0].status).toBe("uncertain");
+    expect((await db.query(`SELECT 1 FROM outbound_sends WHERE draft_id = $1`, [campaign.draftId])).rows).toHaveLength(0);
+    expect(transport.deliver.mock.calls.length - callsBefore).toBe(0);
   });
 });
 

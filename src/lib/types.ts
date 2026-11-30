@@ -350,11 +350,19 @@ export interface CampaignSummary {
   status: string;
   accountEmail: string;
   total: number;
+  /** SMTP-accepted or sandboxed rows; inbox delivery is not implied. */
   sent: number;
+  accepted: number;
+  sandbox: number;
+  uncertain: number;
+  bounced: number;
   failed: number;
   /** Items that ended skipped (opt-out, already contacted, ...) — named in `journal`. */
   skipped: number;
   queued: number;
+  processing: number;
+  /** A sent item without a recognized outbound delivery record. */
+  unclassified: number;
   createdAt: string;
   /** A scheduled start, ISO, or null for a campaign the founder starts by hand. */
   scheduledAt: string | null;
