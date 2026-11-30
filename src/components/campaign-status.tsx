@@ -2,10 +2,11 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-import { CalendarClock, CircleAlert, LoaderCircle, Pause, Play, Send, Square } from "lucide-react";
+import { Activity, CalendarClock, ChevronDown, CircleAlert, LoaderCircle, Pause, Play, Send, Square } from "lucide-react";
 import { apiRequest } from "./client-ui";
 import { Card, Notice, SectionHeading } from "./ui";
-import { CampaignJournalList, PerMinuteControl } from "./campaign-ui";
+import { CampaignJournalList, CampaignOutcomeSummary, PerMinuteControl } from "./campaign-ui";
+import { CampaignExecutionCenter } from "./campaign-execution-center";
 import { useWorkspaceTimezone } from "./workspace-timezone";
 import {
   NO_PER_MINUTE_LABEL,
@@ -42,6 +43,7 @@ function CampaignRow({ campaign }: { campaign: CampaignSummary }) {
   const [pending, setPending] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState<string | null>(null);
+  const [showExecution, setShowExecution] = useState(false);
   const [perMinute, setPerMinute] = useState(
     campaign.perMinuteCap === null ? "" : String(campaign.perMinuteCap),
   );
@@ -177,21 +179,41 @@ function CampaignRow({ campaign }: { campaign: CampaignSummary }) {
         </div>
       </div>
 
-      <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-12">
-        <span className="text-ink">
-          <strong className="font-bold">{campaign.sent}</strong> sent
-        </span>
-        <span className="text-muted">
-          <strong className="font-semibold text-ink">{campaign.failed}</strong> failed
-        </span>
-        <span className="text-muted">
-          <strong className="font-semibold text-ink">{campaign.skipped}</strong> skipped
-        </span>
-        <span className="text-muted">
-          <strong className="font-semibold text-ink">{campaign.queued}</strong> queued
-        </span>
-        <span className="text-faint">of {campaign.total} selected</span>
+      <div className="mt-2">
+        <CampaignOutcomeSummary
+          compact
+          counts={{
+            total: campaign.total,
+            queued: campaign.queued,
+            processing: campaign.processing,
+            accepted: campaign.accepted,
+            sandbox: campaign.sandbox,
+            uncertain: campaign.uncertain,
+            bounced: campaign.bounced,
+            failed: campaign.failed,
+            skipped: campaign.skipped,
+            unclassified: campaign.unclassified,
+          }}
+        />
       </div>
+      <div className="mt-2">
+        <button
+          type="button"
+          className="btn-ghost btn-xs"
+          aria-expanded={showExecution}
+          aria-controls={`campaign-execution-${campaign.id}`}
+          onClick={() => setShowExecution((open) => !open)}
+        >
+          <Activity size={11} />
+          {showExecution ? "Hide execution details" : "View execution details"}
+          <ChevronDown size={11} className={showExecution ? "rotate-180 transition-transform" : "transition-transform"} />
+        </button>
+      </div>
+      {showExecution && (
+        <div id={`campaign-execution-${campaign.id}`}>
+          <CampaignExecutionCenter campaignId={campaign.id} />
+        </div>
+      )}
 
       {scheduleMissed && (
         <div className="mt-2 inline-flex items-center gap-1 text-12 font-semibold text-amber">

@@ -38,6 +38,7 @@ import { realFollowUpInboundSql } from "./agent-followups";
 import { linkedDuplicateFollowUpStopSql } from "./linked-contact-policy";
 import { assertNoDuplicateContact, lockSendReservations } from "./duplicate-contact";
 import { priorContactExists } from "./prior-contact";
+import { finishCampaignSendAttempt, startCampaignSendAttempt } from "./campaign-execution-telemetry";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
@@ -339,6 +340,8 @@ export interface SendDraftOptions {
    * founder-entered contact instead of being refused. Never set by a tool or campaign call.
    */
   allowFounderRecipient?: boolean;
+  /** Runner provenance for campaign-only send telemetry; never changes send authorization. */
+  campaignExecutionRunId?: string | null;
 }
 
 export async function sendDraft(
@@ -352,6 +355,25 @@ export async function sendDraft(
     [draft.id],
   );
   const existingRow = existingSend.rows[0] ?? null;
+
+  if (!existingRow) {
+    const priorAttempt = await db.query<{ status: string }>(
+      `SELECT status FROM campaign_send_attempts WHERE draft_id = $1
+        ORDER BY attempt_number DESC LIMIT 1`,
+      [draft.id],
+    );
+    const priorStatus = priorAttempt.rows[0]?.status;
+    if (["running", "uncertain", "accepted", "sandbox"].includes(priorStatus ?? "")) {
+      const accepted = priorStatus === "accepted" || priorStatus === "sandbox";
+      throw new AppError(
+        accepted
+          ? "A prior campaign attempt was accepted; check the mailbox before any retry."
+          : "A prior campaign attempt may have been submitted; manual review is required before retrying.",
+        409,
+        accepted ? "already_sent" : "send_in_progress",
+      );
+    }
+  }
 
   // Idempotency must win even after the draft has transitioned to sent. An uncertain attempt counts
   // as sent too: it may well have been delivered, so repeating it is the one thing we must not do.
@@ -640,6 +662,25 @@ export async function sendDraft(
     throw error;
   }
   let delivery: DeliveryResult;
+  let campaignAttempt: { id: string; attemptNumber: number } | null = null;
+  if (options.campaignId) {
+    const item = await db.query<{ id: string }>(
+      `SELECT id FROM campaign_items WHERE campaign_id = $1 AND draft_id = $2 LIMIT 1`,
+      [options.campaignId, draft.id],
+    );
+    if (item.rows[0]) {
+      campaignAttempt = await startCampaignSendAttempt({
+        runId: options.campaignExecutionRunId,
+        campaignId: options.campaignId,
+        itemId: item.rows[0].id,
+        draftId: draft.id,
+        senderEmail: account.emailAddress,
+        senderName: account.fromName,
+        recipientEmail: draft.recipientEmail,
+        retryReason: existingRow?.status === "failed" ? "retry_after_failure" : null,
+      });
+    }
+  }
   // Set when the transport could not confirm delivery: the send counts as sent with this note.
   let uncertainty: string | null = null;
   try {
@@ -669,6 +710,9 @@ export async function sendDraft(
             false,
           );
     if (failure.definitive) {
+      if (campaignAttempt) await finishCampaignSendAttempt(campaignAttempt.id, {
+        status: "failed", smtpResponse: failure.message, errorCode: "smtp_rejected", errorSummary: failure.message,
+      });
       // A refusal is a refusal: nothing was delivered, the draft can be fixed and retried.
       await db.query(
         `UPDATE outbound_sends SET status = 'failed', error = $1, completed_at = now()
@@ -684,6 +728,10 @@ export async function sendDraft(
     // Anything else may well have been delivered, and repeating it is the one thing we must not do.
     // So it counts as sent, with the uncertainty recorded, and there is nothing to resolve by hand.
     uncertainty = failure.message;
+    if (campaignAttempt) await finishCampaignSendAttempt(campaignAttempt.id, {
+      status: "uncertain", transportMessageId: messageId, smtpResponse: failure.message,
+      errorCode: "delivery_uncertain", errorSummary: failure.message,
+    });
     delivery = {
       mode: "live",
       transportMessageId: messageId,
@@ -823,6 +871,11 @@ export async function sendDraft(
       }
     });
   } catch (error) {
+    if (campaignAttempt) await finishCampaignSendAttempt(campaignAttempt.id, {
+      status: "uncertain", transportMessageId: delivery.transportMessageId,
+      smtpResponse: delivery.response, errorCode: "post_send_recording_failed",
+      errorSummary: "Transport accepted; application recording did not complete.",
+    }).catch(() => undefined);
     await db.query(
       `UPDATE outbound_sends SET status = 'uncertain', error = $1,
        completed_at = now() WHERE draft_id = $2`,
@@ -837,6 +890,10 @@ export async function sendDraft(
       "post_send_recording_failed",
     );
   }
+
+  if (campaignAttempt && !uncertainty) await finishCampaignSendAttempt(campaignAttempt.id, {
+    status: deliveryStatus, transportMessageId: delivery.transportMessageId, smtpResponse: delivery.response,
+  });
 
   // The email has left; this only makes webmail agree with Growth. A failure here is recorded as
   // "copy not saved yet" and retried by the next mailbox sync, so it can never undo a send.

@@ -13,6 +13,7 @@ import {
   createCampaign,
   listCampaignJournal,
   runDueCampaigns,
+  runCampaign,
   setCampaignStatus,
   startCampaign,
   CAMPAIGN_AUTOSTART_LATE_MS,
@@ -20,6 +21,7 @@ import {
 import { zonedWallClockToUtc, wallClockInZone } from "@/lib/dates/timezone";
 import type { Category } from "@/lib/types";
 import { assessmentFor } from "./helpers/lead-assessment";
+import { startCampaignExecutionRun } from "@/lib/services/campaign-execution-telemetry";
 
 /**
  * Auto-start for scheduled campaigns: a campaign the founder created WITH a start time must begin
@@ -366,12 +368,30 @@ describe("scheduled campaigns start themselves", () => {
 });
 
 describe("runDueCampaigns drives auto-start and the run in one tick", () => {
+  it("persists truthful inactive runner state without changing campaign status", async () => {
+    const db = await getDb();
+    const accountId = await newMailbox();
+    const draftId = await makeApprovedDraft(accountId, "Inactive telemetry", `inactive-${crypto.randomUUID().slice(0, 6)}.example`);
+    const { id } = await createCampaign({ name: "Inactive telemetry", draftIds: [draftId], accountId, userId: state.userId, authorize: true });
+    state.campaigns.push(id);
+    const executionRunId = await startCampaignExecutionRun("founder_step");
+
+    const result = await runCampaign(id, state.userId, executionRunId);
+    expect(result.status).toBe("inactive");
+    expect((await campaignRow(id)).status).toBe("approved");
+    const event = await db.query<any>(`SELECT event_type, reason_code FROM campaign_execution_events WHERE campaign_id=$1 AND run_id=$2`, [id, executionRunId]);
+    expect(event.rows).toEqual([{ event_type: "campaign_inactive", reason_code: "approved" }]);
+    const telemetry = await db.query<any>(`SELECT status, current_action FROM campaign_execution_state WHERE campaign_id=$1`, [id]);
+    expect(telemetry.rows[0]).toMatchObject({ status: "waiting", current_action: "stop" });
+  });
+
   it("starts a scheduled campaign and sends its queued items in the same pass", async () => {
     const db = await getDb();
     const accountId = await newMailbox();
     const id = await scheduledCampaign(accountId, new Date(Date.now() - 60_000).toISOString(), null);
 
-    const run = await runDueCampaigns({ maxCampaigns: 20 });
+    const executionRunId = await startCampaignExecutionRun("cron_route");
+    const run = await runDueCampaigns({ maxCampaigns: 20 }, executionRunId);
     expect(run.autoStarted).toContain(id);
     const entry = run.results.find((row) => row.campaignId === id);
     expect(entry).toBeDefined();
@@ -383,6 +403,20 @@ describe("runDueCampaigns drives auto-start and the run in one tick", () => {
       [id],
     );
     expect(sent.rows.length).toBeGreaterThan(0);
+    const attempts = await db.query<any>(
+      `SELECT status, run_id, sender_email, sender_name, recipient_email, message_id
+         FROM campaign_send_attempts WHERE campaign_id = $1`,
+      [id],
+    );
+    expect(attempts.rows).toHaveLength(1);
+    expect(attempts.rows[0]).toMatchObject({
+      status: "sandbox",
+      run_id: executionRunId,
+      sender_name: "Auto Test",
+    });
+    expect(attempts.rows[0].sender_email).toMatch(/@autostart\.test$/);
+    expect(attempts.rows[0].recipient_email).toMatch(/@/);
+    expect(attempts.rows[0].message_id).toBeTruthy();
   });
 
   it("leaves a manual (unscheduled) campaign approved when the runner passes", async () => {

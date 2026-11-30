@@ -18,7 +18,10 @@ import {
   type DraftFilters,
 } from "./drafts";
 import { sendDraft, getSendUsage } from "./email-sending";
+import { recoverStrandedCampaignItems } from "./campaign-execution-recovery";
 import { getWorkspaceSettings } from "./settings";
+import { summarizeCampaignExecutionOutcomes } from "@/lib/campaigns/execution";
+import { finishCampaignExecutionRun, heartbeatCampaignExecutionRun, recordCampaignExecutionEvent, startCampaignExecutionRun } from "./campaign-execution-telemetry";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
@@ -553,19 +556,54 @@ export async function listCampaigns(): Promise<CampaignSummary[]> {
   const db = await getDb();
   const result = await db.query<any>(
     `SELECT c.*, a.email_address,
-      (SELECT count(*) FROM campaign_items ci WHERE ci.campaign_id = c.id) AS total,
-      (SELECT count(*) FROM campaign_items ci WHERE ci.campaign_id = c.id AND ci.status = 'sent') AS sent,
-      (SELECT count(*) FROM campaign_items ci WHERE ci.campaign_id = c.id AND ci.status = 'failed') AS failed,
-      (SELECT count(*) FROM campaign_items ci WHERE ci.campaign_id = c.id AND ci.status = 'skipped') AS skipped,
-      (SELECT count(*) FROM campaign_items ci WHERE ci.campaign_id = c.id AND ci.status IN ('queued', 'sending')) AS queued
+      (SELECT count(*) FROM campaign_items ci WHERE ci.campaign_id = c.id) AS total
      FROM campaigns c
      JOIN email_accounts a ON a.id = c.account_id
      ORDER BY c.created_at DESC LIMIT 100`,
   );
   if (!result.rows.length) return [];
+  const ids = result.rows.map((row) => row.id);
+  const executionRows = await db.query<{
+    campaignId: string;
+    itemStatus: string;
+    sendStatus: string | null;
+    count: string | number;
+  }>(
+    `SELECT ci.campaign_id AS "campaignId", ci.status AS "itemStatus",
+            CASE WHEN m.delivery_status IN ('failed', 'bounced') THEN m.delivery_status
+                 ELSE COALESCE(os.status, m.delivery_status) END AS "sendStatus",
+            count(*)::int AS count
+       FROM campaign_items ci
+       LEFT JOIN outbound_sends os ON os.draft_id = ci.draft_id
+       LEFT JOIN LATERAL (
+         SELECT m.delivery_status FROM messages m
+          WHERE m.draft_id = ci.draft_id AND m.direction = 'outbound'
+          ORDER BY m.created_at DESC, m.id DESC LIMIT 1
+       ) m ON true
+      WHERE ci.campaign_id = ANY($1::uuid[])
+      GROUP BY ci.campaign_id, ci.status,
+        CASE WHEN m.delivery_status IN ('failed', 'bounced') THEN m.delivery_status
+             ELSE COALESCE(os.status, m.delivery_status) END`,
+    [ids],
+  );
+  const outcomeRowsByCampaign = new Map<string, Array<{
+    itemStatus: string;
+    sendStatus: string | null;
+    count: string | number;
+  }>>();
+  for (const row of executionRows.rows) {
+    const rows = outcomeRowsByCampaign.get(row.campaignId) ?? [];
+    rows.push({ itemStatus: row.itemStatus, sendStatus: row.sendStatus, count: row.count });
+    outcomeRowsByCampaign.set(row.campaignId, rows);
+  }
+  const outcomesByCampaign = new Map(
+    ids.map((id) => [
+      id,
+      summarizeCampaignExecutionOutcomes(outcomeRowsByCampaign.get(id) ?? []),
+    ]),
+  );
   // The journal for the listed campaigns, so every skip is named beside its count. Bounded per
   // campaign: the newest 25 entries each, oldest-first, which is what the founder reads.
-  const ids = result.rows.map((row) => row.id);
   const journal = await db.query<any>(
     `SELECT campaign_id, id, level, reason, draft_id, created_at FROM (
        SELECT j.*, row_number() OVER (PARTITION BY j.campaign_id ORDER BY j.created_at DESC, j.id DESC) AS rn
@@ -585,25 +623,34 @@ export async function listCampaigns(): Promise<CampaignSummary[]> {
     });
     journalByCampaign.set(row.campaign_id, list);
   }
-  return result.rows.map((row) => ({
-    id: row.id,
-    name: row.name,
-    status: row.status,
-    accountEmail: row.email_address,
-    total: Number(row.total),
-    sent: Number(row.sent),
-    failed: Number(row.failed),
-    skipped: Number(row.skipped),
-    queued: Number(row.queued),
-    createdAt: iso(row.created_at) ?? "",
-    scheduledAt: iso(row.scheduled_at),
-    perMinuteCap:
-      row.per_minute_cap === null || row.per_minute_cap === undefined
-        ? null
-        : Number(row.per_minute_cap),
-    lastError: row.last_error ?? null,
-    journal: journalByCampaign.get(row.id) ?? [],
-  }));
+  return result.rows.map((row) => {
+    const outcomes = outcomesByCampaign.get(row.id)!;
+    return {
+      id: row.id,
+      name: row.name,
+      status: row.status,
+      accountEmail: row.email_address,
+      total: Number(row.total),
+      sent: outcomes.accepted + outcomes.sandbox,
+      accepted: outcomes.accepted,
+      sandbox: outcomes.sandbox,
+      uncertain: outcomes.uncertain,
+      bounced: outcomes.bounced,
+      failed: outcomes.failed,
+      skipped: outcomes.skipped,
+      queued: outcomes.queued,
+      processing: outcomes.processing,
+      unclassified: outcomes.unclassified,
+      createdAt: iso(row.created_at) ?? "",
+      scheduledAt: iso(row.scheduled_at),
+      perMinuteCap:
+        row.per_minute_cap === null || row.per_minute_cap === undefined
+          ? null
+          : Number(row.per_minute_cap),
+      lastError: row.last_error ?? null,
+      journal: journalByCampaign.get(row.id) ?? [],
+    };
+  });
 }
 
 export async function getCampaign(id: string) {
@@ -738,21 +785,30 @@ export async function campaignPacingState(campaign: {
     }
   }
   if (campaign.per_minute_cap !== null && campaign.per_minute_cap !== undefined) {
-    const recent = await db.query<{ count: string | number; last_sent: string | null }>(
-      `SELECT count(*) AS count, max(completed_at) AS last_sent FROM outbound_sends
+    const recent = await db.query<{ count: string | number; next_expiry: string | null }>(
+      `SELECT count(*) AS count,
+              (SELECT completed_at FROM outbound_sends
+                WHERE campaign_id = $1 AND status IN ('accepted', 'sandbox', 'uncertain')
+                  AND completed_at >= now() - ($2 || ' seconds')::interval
+                ORDER BY completed_at ASC
+                OFFSET GREATEST((SELECT count(*) FROM outbound_sends
+                  WHERE campaign_id = $1 AND status IN ('accepted', 'sandbox', 'uncertain')
+                    AND completed_at >= now() - ($2 || ' seconds')::interval) - $3::int, 0)
+                LIMIT 1) AS next_expiry
+         FROM outbound_sends
         WHERE campaign_id = $1 AND status IN ('accepted', 'sandbox', 'uncertain')
           AND completed_at >= now() - ($2 || ' seconds')::interval`,
-      [campaign.id, String(PER_MINUTE_WINDOW_SECONDS)],
+      [campaign.id, String(PER_MINUTE_WINDOW_SECONDS), Number(campaign.per_minute_cap)],
     );
     const count = Number(recent.rows[0]?.count ?? 0);
     if (count >= Number(campaign.per_minute_cap)) {
-      const lastSent = recent.rows[0]?.last_sent
-        ? new Date(recent.rows[0].last_sent as string).getTime()
-        : Date.now();
+      const expiresAt = recent.rows[0]?.next_expiry
+        ? new Date(new Date(recent.rows[0].next_expiry as string).getTime() + PER_MINUTE_WINDOW_SECONDS * 1000).toISOString()
+        : null;
       return {
         ready: false,
-        message: `Reached this campaign's per-minute cap of ${campaign.per_minute_cap} sends. The next send waits for the 60-second window to pass.`,
-        nextAllowedAt: new Date(lastSent + PER_MINUTE_WINDOW_SECONDS * 1000).toISOString(),
+        message: `Reached this campaign's per-minute cap of ${campaign.per_minute_cap} sends. The next send waits for the oldest counted send to leave the 60-second window.`,
+        nextAllowedAt: expiresAt,
       };
     }
   }
@@ -766,10 +822,10 @@ export async function campaignPacingState(campaign: {
   );
   const sentToday = Number(today.rows[0]?.count ?? 0);
   if (sentToday >= Number(campaign.daily_send_limit_snapshot)) {
-    return {
+      return {
       ready: false,
       message: `Reached this campaign's snapshot of ${campaign.daily_send_limit_snapshot} sends per workspace day. Sending resumes when the day's window resets.`,
-      nextAllowedAt: null,
+      nextAllowedAt: window.to.toISOString(),
     };
   }
   return { ready: true };
@@ -909,6 +965,7 @@ async function handleItemError(
   campaignRow: any,
   item: { id: string; draft_id: string },
   error: unknown,
+  executionRunId?: string,
 ): Promise<CampaignStepResult> {
   const db = await getDb();
   const appError = error instanceof AppError ? error : null;
@@ -922,6 +979,7 @@ async function handleItemError(
       [item.id],
     );
     const usage = await getSendUsage(campaignRow.account_id);
+    await recordCampaignExecutionEvent({ runId: executionRunId, campaignId, itemId: item.id, draftId: item.draft_id, eventType: "item_waiting", stage: "pacing", action: "wait", reasonCode: code, reason: message, nextAction: "Retry when mailbox pacing allows.", nextExpectedAt: usage.nextAllowedAt ?? undefined });
     return {
       done: false,
       sent: false,
@@ -940,14 +998,17 @@ async function handleItemError(
       metadata: { code: code || null },
     });
     await db.query(
-      `UPDATE campaigns SET status = 'paused', last_error = $2, updated_at = now() WHERE id = $1`,
+      `UPDATE campaigns SET status = 'paused', last_error = $2, updated_at = now() WHERE id = $1 AND status = 'active'`,
       [campaignId, message],
     );
-    // The item goes back to the queue: a resume continues from here, it does not restart.
+    // If the founder paused/cancelled while SMTP was in flight, leave the claimed item untouched;
+    // it is never silently requeued behind that stop request.
     await db.query(
-      `UPDATE campaign_items SET status = 'queued', updated_at = now() WHERE id = $1 AND status = 'sending'`,
-      [item.id],
+      `UPDATE campaign_items SET status = 'queued', updated_at = now() WHERE id = $1 AND status = 'sending'
+        AND EXISTS (SELECT 1 FROM campaigns WHERE id = $2 AND status = 'active')`,
+      [item.id, campaignId],
     );
+    await recordCampaignExecutionEvent({ runId: executionRunId, campaignId, itemId: item.id, draftId: item.draft_id, eventType: "campaign_paused", stage: "send", action: "pause", reasonCode: code || "system_failure", reason: message, nextAction: "Resolve the issue before resuming." });
     return {
       done: false,
       sent: false,
@@ -975,6 +1036,7 @@ async function handleItemError(
     metadata: { code: code || null, itemStatus },
   });
 
+  await recordCampaignExecutionEvent({ runId: executionRunId, campaignId, itemId: item.id, draftId: item.draft_id, eventType: deterministic ? "item_skipped" : "item_failed", stage: "send", action: deterministic ? "skip" : "fail", reasonCode: code || "item_failure", reason: message });
   if (deterministic) {
     // A deterministic skip is progress, not a fault: it is not a failure, so it never trips the breaker
     // and it resets the run of indeterminate failures behind it.
@@ -991,6 +1053,7 @@ async function handleItemError(
         reason,
         metadata: { consecutiveFailures: failures },
       });
+      await recordCampaignExecutionEvent({ runId: executionRunId, campaignId, itemId: item.id, draftId: item.draft_id, eventType: "campaign_paused", stage: "send", action: "pause", reasonCode: "failure_circuit_breaker", reason, nextAction: "Resolve the repeated failures before resuming." });
       return {
         done: false,
         sent: false,
@@ -1002,7 +1065,15 @@ async function handleItemError(
   }
 
   const progress = await campaignProgress(campaignId);
-  if (progress.queued === 0) await journalCompleted(campaignId, Number(campaignRow.batch_size ?? 0));
+  if (progress.queued === 0) {
+    await journalCompleted(campaignId, Number(campaignRow.batch_size ?? 0));
+    await recordCampaignExecutionEvent({
+      runId: executionRunId, campaignId, eventType: "campaign_completed",
+      stage: "complete", action: "finish", reasonCode: "queue_exhausted",
+      reason: "No queued campaign items remain; item outcomes are recorded individually.",
+      metadata: progress,
+    });
+  }
   return {
     done: progress.queued === 0,
     sent: false,
@@ -1018,9 +1089,10 @@ async function handleItemError(
  * Every step still passes the full send gate inside `sendDraft` — this adds pacing and the
  * per-item/system failure split, nothing else. Pacing is read from the database, never from a caller.
  */
-export async function processNextCampaignItem(
+async function processNextCampaignItemOwned(
   campaignId: string,
   userId: string,
+  executionRunId?: string,
 ): Promise<CampaignStepResult> {
   const db = await getDb();
   const campaign = await db.query<any>(
@@ -1030,11 +1102,12 @@ export async function processNextCampaignItem(
   const row = campaign.rows[0];
   if (!row) throw new AppError("Campaign not found.", 404);
   if (row.status !== "active") {
-    throw new AppError("This campaign is not active.", 409);
+    return { done: true, outcome: "held", message: "Campaign is no longer active; no new item was claimed.", progress: await campaignProgress(campaignId) };
   }
 
   const pacing = await campaignPacingState(row);
   if (!pacing.ready) {
+    await recordCampaignExecutionEvent({ runId: executionRunId, campaignId, eventType: "campaign_waiting", stage: "pacing", action: "wait", reasonCode: "campaign_pacing", reason: pacing.message, nextAction: "Retry when campaign pacing allows.", nextExpectedAt: pacing.nextAllowedAt ?? undefined });
     return {
       done: false,
       sent: false,
@@ -1047,6 +1120,8 @@ export async function processNextCampaignItem(
 
   let item: any = null;
   await db.transaction(async (tx) => {
+    const active = await tx.query(`SELECT id FROM campaigns WHERE id = $1 AND status = 'active' FOR UPDATE`, [campaignId]);
+    if (!active.rows.length) return;
     const next = await tx.query<any>(
       `SELECT ci.*, d.status AS draft_status
        FROM campaign_items ci
@@ -1065,16 +1140,29 @@ export async function processNextCampaignItem(
   });
 
   if (!item) {
+    const current = await db.query<{ status: string }>(`SELECT status FROM campaigns WHERE id = $1`, [campaignId]);
+    if (current.rows[0]?.status !== "active") {
+      return { done: true, outcome: "held", message: "Campaign is no longer active; no new item was claimed.", progress: await campaignProgress(campaignId) };
+    }
+    const progress = await campaignProgress(campaignId);
+    if (progress.queued > 0) {
+      const message = "A campaign item is still in progress and needs recovery before this campaign can complete.";
+      await recordCampaignExecutionEvent({ runId: executionRunId, campaignId, eventType: "campaign_waiting", stage: "recovery", action: "hold", reasonCode: "stranded_item", reason: message, nextAction: "Review the execution history and mailbox before retrying." });
+      return { done: false, outcome: "held", message, progress };
+    }
     await journalCompleted(campaignId, Number(row.batch_size ?? 0));
-    return { done: true, outcome: "none", progress: await campaignProgress(campaignId) };
+    return { done: true, outcome: "none", progress };
   }
 
+  if (executionRunId) await heartbeatCampaignExecutionRun(executionRunId);
+  await recordCampaignExecutionEvent({ runId: executionRunId, campaignId, itemId: item.id, draftId: item.draft_id, eventType: "item_claimed", stage: "send", action: "process" });
   try {
     const outcome = await sendDraft({
       draftId: item.draft_id,
       accountId: row.account_id,
       campaignId,
       actorUserId: userId,
+      campaignExecutionRunId: executionRunId,
     });
     if ("queued" in outcome) {
       // Held back by the account's own minimum interval. Nothing was sent. The item returns to the
@@ -1089,6 +1177,7 @@ export async function processNextCampaignItem(
         [item.draft_id],
       );
       const usage = await getSendUsage(row.account_id);
+      await recordCampaignExecutionEvent({ runId: executionRunId, campaignId, itemId: item.id, draftId: item.draft_id, eventType: "item_waiting", stage: "pacing", action: "wait", reasonCode: "mailbox_minimum_interval", reason: outcome.note, nextAction: "Retry when mailbox pacing allows.", nextExpectedAt: usage.nextAllowedAt ?? undefined });
       return {
         done: false,
         sent: false,
@@ -1100,20 +1189,110 @@ export async function processNextCampaignItem(
     }
     await resetConsecutiveFailures(campaignId);
     const progress = await campaignProgress(campaignId);
-    if (progress.queued === 0) await journalCompleted(campaignId, Number(row.batch_size ?? 0));
+    const currentStatus = await db.query<{ status: string }>(`SELECT status FROM campaigns WHERE id = $1`, [campaignId]);
+    const stillActive = currentStatus.rows[0]?.status === "active";
+    if (progress.queued === 0 && stillActive) {
+      await journalCompleted(campaignId, Number(row.batch_size ?? 0));
+      await recordCampaignExecutionEvent({ runId: executionRunId, campaignId, eventType: "campaign_completed", stage: "complete", action: "finish", metadata: progress });
+    }
+    if (executionRunId) await heartbeatCampaignExecutionRun(executionRunId);
+    await recordCampaignExecutionEvent({ runId: executionRunId, campaignId, itemId: item.id, draftId: item.draft_id, eventType: "item_sent", stage: "send", action: "accepted", metadata: progress });
     return {
-      done: progress.queued === 0,
+      done: progress.queued === 0 && stillActive,
       sent: true,
       outcome: "sent",
       progress,
     };
   } catch (error) {
-    return handleItemError(campaignId, row, item, error);
+    return handleItemError(campaignId, row, item, error, executionRunId);
+  }
+}
+
+export async function processNextCampaignItem(
+  campaignId: string,
+  userId: string,
+  executionRunId?: string,
+): Promise<CampaignStepResult> {
+  const db = await getDb();
+  const ownsRun = executionRunId === undefined;
+  const runId = executionRunId ?? await startCampaignExecutionRun("founder_step");
+  const existing = await db.query<{ run_id: string }>(
+    `SELECT run_id FROM campaign_execution_claims
+      WHERE campaign_id = $1 AND run_id = $2 AND lease_expires_at > now()`,
+    [campaignId, runId],
+  );
+  let ownsClaim = false;
+  let heartbeat: ReturnType<typeof setInterval> | undefined;
+  if (!existing.rows.length) {
+    const claim = await db.query<{ run_id: string }>(
+      `INSERT INTO campaign_execution_claims(campaign_id, run_id, lease_expires_at)
+       VALUES($1, $2, now() + interval '2 minutes')
+       ON CONFLICT (campaign_id) DO UPDATE
+         SET run_id = EXCLUDED.run_id, claimed_at = now(), heartbeat_at = now(),
+             lease_expires_at = now() + interval '2 minutes'
+         WHERE campaign_execution_claims.run_id = EXCLUDED.run_id
+            OR campaign_execution_claims.lease_expires_at <= now()
+       RETURNING run_id`,
+      [campaignId, runId],
+    );
+    if (!claim.rows.length) {
+      await db.query(
+        `INSERT INTO campaign_execution_run_campaigns(run_id, campaign_id) VALUES($1, $2)
+         ON CONFLICT DO NOTHING`, [runId, campaignId],
+      );
+      if (ownsRun) await finishCampaignExecutionRun(runId, "partial", { errorCode: "execution_held", errorSummary: "Another campaign run currently holds the execution lease." });
+      return { done: false, sent: false, outcome: "held", message: "Another campaign run currently holds the execution lease.", progress: await campaignProgress(campaignId) };
+    }
+    ownsClaim = true;
+    await db.query(
+      `INSERT INTO campaign_execution_run_campaigns(run_id, campaign_id) VALUES($1, $2)
+       ON CONFLICT DO NOTHING`, [runId, campaignId],
+    );
+    let heartbeatBusy = false;
+    heartbeat = setInterval(() => {
+      if (heartbeatBusy) return;
+      heartbeatBusy = true;
+      void (async () => {
+        try {
+          await db.query(`UPDATE campaign_execution_claims SET heartbeat_at = now(), lease_expires_at = now() + interval '2 minutes' WHERE campaign_id = $1 AND run_id = $2`, [campaignId, runId]);
+          await heartbeatCampaignExecutionRun(runId);
+        } finally { heartbeatBusy = false; }
+      })();
+    }, 15_000);
+  }
+
+  try {
+    if (ownsClaim) await recoverStrandedCampaignItems(campaignId, runId);
+    const result = await processNextCampaignItemOwned(campaignId, userId, runId);
+    if (ownsRun) {
+      const status = result.outcome === "failed" || result.outcome === "skipped" || result.outcome === "paused" ? "partial" : "succeeded";
+      await finishCampaignExecutionRun(runId, status, {
+        sent: result.sent ? 1 : 0,
+        failed: result.outcome === "failed" ? 1 : 0,
+        skipped: result.outcome === "skipped" ? 1 : 0,
+      });
+    }
+    return result;
+  } catch (error) {
+    if (ownsRun) {
+      try {
+        await finishCampaignExecutionRun(runId, "failed", {
+          errorCode: "founder_step_failed",
+          errorSummary: "The manual campaign step did not finish.",
+        });
+      } catch {
+        // Preserve the original failure.
+      }
+    }
+    throw error;
+  } finally {
+    if (heartbeat) clearInterval(heartbeat);
+    if (ownsClaim) await db.query(`DELETE FROM campaign_execution_claims WHERE campaign_id = $1 AND run_id = $2`, [campaignId, runId]);
   }
 }
 
 export interface CampaignRunResult {
-  status: "running" | "held" | "paused" | "completed" | "inactive";
+  status: "running" | "held" | "paused" | "cancelled" | "completed" | "inactive";
   sent: number;
   failed: number;
   skipped: number;
@@ -1129,9 +1308,10 @@ export interface CampaignRunResult {
  * snapshot, the mailbox's minimum interval, a future start) ends the run with the campaign still
  * active, so the next tick resumes exactly where it stopped.
  */
-export async function runCampaign(
+async function runCampaignOwned(
   campaignId: string,
   userId: string,
+  executionRunId?: string,
 ): Promise<CampaignRunResult> {
   const db = await getDb();
   const found = await db.query<{ status: string; batch_size: number }>(
@@ -1141,17 +1321,22 @@ export async function runCampaign(
   const row = found.rows[0];
   if (!row) throw new AppError("Campaign not found.", 404);
   if (row.status !== "active") {
+    await recordCampaignExecutionEvent({ runId: executionRunId, campaignId, eventType: "campaign_inactive", stage: "runner", action: "stop", reasonCode: row.status, reason: "Campaign is not active; runner left it unchanged." });
     return { status: "inactive", sent: 0, failed: 0, skipped: 0, steps: 0 };
   }
+  const recovery = await recoverStrandedCampaignItems(campaignId, executionRunId);
 
-  let sent = 0;
-  let failed = 0;
-  let skipped = 0;
+  let sent = recovery.sent;
+  let failed = recovery.failed;
+  let skipped = recovery.skipped;
   let steps = 0;
   // Bounded by the campaign's own size plus one, so one tick can never become an unbounded loop.
+  if (executionRunId) await heartbeatCampaignExecutionRun(executionRunId);
+  await recordCampaignExecutionEvent({ runId: executionRunId, campaignId, eventType: "campaign_started", stage: "runner", action: "run" });
   const maxSteps = Math.max(Number(row.batch_size ?? 0), 0) + 1;
   while (steps < maxSteps) {
-    const step = await processNextCampaignItem(campaignId, userId);
+    if (executionRunId) await heartbeatCampaignExecutionRun(executionRunId);
+    const step = await processNextCampaignItem(campaignId, userId, executionRunId);
     steps += 1;
     if (step.outcome === "sent") {
       sent += 1;
@@ -1169,6 +1354,12 @@ export async function runCampaign(
       continue;
     }
     if (step.outcome === "held") {
+      const current = await db.query<{ status: string }>(`SELECT status FROM campaigns WHERE id = $1`, [campaignId]);
+      const currentStatus = current.rows[0]?.status;
+      if (currentStatus && currentStatus !== "active") {
+        const status = currentStatus === "paused" ? "paused" : currentStatus === "cancelled" ? "cancelled" : currentStatus === "completed" ? "completed" : "inactive";
+        return { status, sent, failed, skipped, steps, message: "Campaign status changed while the in-flight item settled; no further item was claimed." };
+      }
       return {
         status: "held",
         sent,
@@ -1185,6 +1376,54 @@ export async function runCampaign(
     return { status: "completed", sent, failed, skipped, steps };
   }
   return { status: "running", sent, failed, skipped, steps };
+}
+
+export async function runCampaign(
+  campaignId: string,
+  userId: string,
+  executionRunId?: string,
+): Promise<CampaignRunResult> {
+  const db = await getDb();
+  const runId = executionRunId ?? await startCampaignExecutionRun("founder_step");
+  const claim = await db.query<{ run_id: string }>(
+    `INSERT INTO campaign_execution_claims(campaign_id, run_id, lease_expires_at)
+     VALUES($1, $2, now() + interval '2 minutes')
+     ON CONFLICT (campaign_id) DO UPDATE
+       SET run_id = EXCLUDED.run_id, claimed_at = now(), heartbeat_at = now(),
+           lease_expires_at = now() + interval '2 minutes'
+       WHERE campaign_execution_claims.run_id = EXCLUDED.run_id
+          OR campaign_execution_claims.lease_expires_at <= now()
+     RETURNING run_id`,
+    [campaignId, runId],
+  );
+  if (!claim.rows.length) {
+    await db.query(
+      `INSERT INTO campaign_execution_run_campaigns(run_id, campaign_id) VALUES($1, $2)
+       ON CONFLICT DO NOTHING`, [runId, campaignId],
+    );
+    return { status: "held", sent: 0, failed: 0, skipped: 0, steps: 0, message: "Another campaign run currently holds the execution lease." };
+  }
+  await db.query(
+    `INSERT INTO campaign_execution_run_campaigns(run_id, campaign_id) VALUES($1, $2)
+     ON CONFLICT DO NOTHING`, [runId, campaignId],
+  );
+  let heartbeatBusy = false;
+  const heartbeat = setInterval(() => {
+    if (heartbeatBusy) return;
+    heartbeatBusy = true;
+    void (async () => {
+      try {
+        await db.query(`UPDATE campaign_execution_claims SET heartbeat_at = now(), lease_expires_at = now() + interval '2 minutes' WHERE campaign_id = $1 AND run_id = $2`, [campaignId, runId]);
+        await heartbeatCampaignExecutionRun(runId);
+      } finally { heartbeatBusy = false; }
+    })();
+  }, 15_000);
+  try {
+    return await runCampaignOwned(campaignId, userId, runId);
+  } finally {
+    clearInterval(heartbeat);
+    await db.query(`DELETE FROM campaign_execution_claims WHERE campaign_id = $1 AND run_id = $2`, [campaignId, runId]);
+  }
 }
 
 export interface CampaignAutoStartResult {
@@ -1270,6 +1509,7 @@ export async function autoStartDueCampaigns(
  */
 export async function runDueCampaigns(
   options: { maxCampaigns?: number } = {},
+  executionRunId?: string,
 ): Promise<{
   ran: number;
   results: Array<{
@@ -1301,7 +1541,8 @@ export async function runDueCampaigns(
   }> = [];
   for (const row of due.rows) {
     try {
-      const run = await runCampaign(row.id, "scheduler");
+      if (executionRunId) await heartbeatCampaignExecutionRun(executionRunId);
+      const run = await runCampaign(row.id, "scheduler", executionRunId);
       results.push({
         campaignId: row.id,
         status: run.status,

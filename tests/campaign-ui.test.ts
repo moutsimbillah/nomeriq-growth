@@ -14,6 +14,7 @@ import { compileTsx } from "./helpers/tsx-loader";
  */
 
 const code = compileTsx("src/components/campaign-ui.tsx");
+const executionCenter = readFileSync("src/components/campaign-execution-center.tsx", "utf8");
 const nativeRequire = createRequire(import.meta.url);
 
 function load(id: string) {
@@ -142,6 +143,34 @@ describe("the per-minute control never leaves an empty value looking unset", () 
   });
 });
 
+describe("campaign outcomes keep delivery states distinct", () => {
+  it("labels SMTP acceptance, sandbox, uncertainty, bounce, and pending rows separately", () => {
+    const html = render("CampaignOutcomeSummary", {
+      compact: true,
+      counts: {
+        total: 9,
+        accepted: 1,
+        sandbox: 1,
+        uncertain: 1,
+        bounced: 1,
+        failed: 1,
+        skipped: 1,
+        processing: 1,
+        queued: 1,
+        unclassified: 1,
+      },
+    });
+    expect(html).toContain("SMTP accepted");
+    expect(html).toContain("Sandbox");
+    expect(html).toContain("Uncertain");
+    expect(html).toContain("Bounced");
+    expect(html).toContain("Marked sending");
+    expect(html).toContain("No delivery record");
+    expect(html).toContain("Persisted execution outcomes for 9 recipients");
+    expect(html).not.toContain("Inbox delivered");
+  });
+});
+
 describe("the run journal names every skip", () => {
   it("renders each skip with its reason", () => {
     const html = render("CampaignJournalList", {
@@ -194,5 +223,60 @@ describe("the builder and list share one pacing sentence and one schedule conver
     expect(status).toMatch(/\/status/);
     expect(status).toMatch(/\/start/);
     expect(status).toMatch(/\/pacing/);
+  });
+});
+
+describe("campaign execution telemetry presentation", () => {
+  it("includes status, stage, wait reason, attempts and stale/API error labels", () => {
+    expect(executionCenter).toContain("data-runtime-status={runtimeStatus(data)}");
+    expect(executionCenter).toContain("Persisted stage:");
+    expect(executionCenter).toContain("Persisted action:");
+    expect(executionCenter).toContain("Elapsed campaign time:");
+    expect(executionCenter).toContain("Configured sending limits:");
+    expect(executionCenter).toContain("Waiting reason:");
+    expect(executionCenter).toContain("attempt.attemptNumber");
+    expect(executionCenter).toContain("attempt.senderEmail");
+    expect(executionCenter).toContain("showing the last saved snapshot, which may be stale");
+    expect(executionCenter).toContain("API disconnected");
+    expect(executionCenter).toContain('params.set("sender", sender)');
+    expect(executionCenter).toContain('params.set("prospect", prospect)');
+    expect(executionCenter).toContain('params.set("activityQuery", activityQuery)');
+    expect(executionCenter).toContain("data.senderCounts.map");
+    expect(executionCenter).toContain("data.completionSummary.completedRuns");
+    expect(executionCenter).toContain("Completion (latest 100 persisted runs):");
+    expect(executionCenter).toContain("formatMaybeDate(data.completionSummary.latestFinishedAt, timezone)");
+    expect(executionCenter).toContain("cec-overview");
+    expect(executionCenter).toContain("cec-recipients");
+    expect(executionCenter).toContain("Next permitted time");
+    expect(executionCenter).toContain("Persisted attempts ({item.attemptCount})");
+    expect(executionCenter).toContain("attempt.retryReason");
+    expect(executionCenter).toContain("No source-backed reason is recorded for this outcome.");
+    expect(executionCenter).toContain("attempt.errorCode || attempt.errorSummary || attempt.retryReason");
+    expect(executionCenter).toContain('fetch("/api/health", { cache: "no-store" })');
+    expect(executionCenter).toContain("API / database health:");
+    expect(executionCenter).toContain("does not prove campaign worker health or scheduler cadence");
+    expect(executionCenter).toContain("Export current page");
+    expect(executionCenter).toContain("Export includes only the currently loaded filtered page");
+    expect(executionCenter).toContain("journalPageCsv(data.activity.rows)");
+    expect(executionCenter).toContain("const safe = /^\\s*[=+\\-@]/.test(value)");
+    expect(executionCenter).toContain("event.nextExpectedAt");
+    expect(executionCenter).toContain("Next permitted: {formatMaybeDate(event.nextExpectedAt, timezone)}");
+  });
+  it("distinguishes each documented runtime state", () => {
+    for (const status of ["scheduled", "waiting", "processing", "stalled", "paused", "cancelled", "completed", "failed", "partial", "interrupted", "unknown"])
+      expect(executionCenter).toContain(`"${status}"`);
+    expect(executionCenter).toContain("leaseExpiresAt");
+  });
+  it("paginates runs, events and attempts and polls persisted data only while visible", () => {
+    expect(executionCenter).toContain("Execution run history");
+    expect(executionCenter).toContain('runLimit: "25"');
+    expect(executionCenter).toContain("Next runs");
+    expect(executionCenter).toContain('eventLimit: "25"');
+    expect(executionCenter).toContain('attemptLimit: "25"');
+    expect(executionCenter).toContain("Next events");
+    expect(executionCenter).toContain("Next attempts");
+    expect(executionCenter).toContain('document.visibilityState === "visible"');
+    expect(executionCenter).toContain("5_000");
+    expect(executionCenter).toContain("does not prove campaign worker health or scheduler cadence");
   });
 });

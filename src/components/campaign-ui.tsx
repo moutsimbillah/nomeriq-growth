@@ -2,6 +2,7 @@
 
 import { CircleAlert, FileText, LoaderCircle, MailCheck, Send, X } from "lucide-react";
 import type { CampaignJournalEntry } from "@/lib/types";
+import type { CampaignExecutionCounts } from "@/lib/campaigns/execution";
 import type { CampaignBatchPreview } from "@/lib/services/campaigns";
 import type { MailboxSyncStatus, MailboxSyncVerdict } from "@/lib/email/sync-status";
 import { Notice } from "./ui";
@@ -290,5 +291,59 @@ export function CampaignApproveButton({
         ? "Approving and queuing…"
         : `Approve and queue ${count} email${count === 1 ? "" : "s"}`}
     </button>
+  );
+}
+
+const OUTCOME_SEGMENTS: Array<{
+  key: Exclude<keyof CampaignExecutionCounts, "total">;
+  label: string;
+  segmentClass: string;
+  textClass: string;
+}> = [
+  { key: "accepted", label: "SMTP accepted", segmentClass: "bg-forest", textClass: "text-forest" },
+  { key: "sandbox", label: "Sandbox", segmentClass: "bg-lime", textClass: "text-forest" },
+  { key: "uncertain", label: "Uncertain", segmentClass: "bg-amber", textClass: "text-amber" },
+  { key: "bounced", label: "Bounced", segmentClass: "bg-rust", textClass: "text-rust" },
+  { key: "failed", label: "Failed", segmentClass: "bg-rust/70", textClass: "text-rust" },
+  { key: "skipped", label: "Skipped", segmentClass: "bg-amber/60", textClass: "text-amber" },
+  { key: "processing", label: "Marked sending", segmentClass: "bg-forest/60", textClass: "text-forest" },
+  { key: "queued", label: "Queued", segmentClass: "bg-muted/50", textClass: "text-muted" },
+  { key: "unclassified", label: "No delivery record", segmentClass: "bg-line", textClass: "text-faint" },
+];
+
+/** Disjoint persisted outcomes; SMTP acceptance is not represented as inbox delivery. */
+export function CampaignOutcomeSummary({
+  counts,
+  compact = false,
+}: {
+  counts: CampaignExecutionCounts;
+  compact?: boolean;
+}) {
+  const denominator = counts.total;
+  return (
+    <div className={compact ? "space-y-1.5" : "space-y-2.5"}>
+      <div
+        role="img"
+        aria-label={`Persisted execution outcomes for ${denominator} recipients`}
+        className="flex h-2 overflow-hidden rounded-full bg-line"
+      >
+        {OUTCOME_SEGMENTS.filter((segment) => counts[segment.key] > 0 && denominator > 0).map((segment) => (
+          <span
+            key={segment.key}
+            className={segment.segmentClass}
+            style={{ width: `${(counts[segment.key] / denominator) * 100}%` }}
+            title={`${segment.label}: ${counts[segment.key]}`}
+          />
+        ))}
+      </div>
+      <div className={`flex flex-wrap gap-x-3 gap-y-1 ${compact ? "text-12" : "text-13"}`}>
+        {OUTCOME_SEGMENTS.map((segment) => (
+          <span key={segment.key} className={segment.textClass}>
+            <strong className="font-semibold">{counts[segment.key]}</strong> {segment.label}
+          </span>
+        ))}
+        <span className="text-faint">{denominator} selected</span>
+      </div>
+    </div>
   );
 }
