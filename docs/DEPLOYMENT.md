@@ -543,7 +543,7 @@ The numbered checklist and migration-specific expected values that follow docume
    any assertion differs.
 4. Only after those checks, run `deploy.sh build` followed by `deploy.sh restart`, verify the exact
    commit, health, service, timers and baseline counts. **`growth-cron-sends.timer` must be active:**
-   it is what calls `POST /api/cron/sends` (`runDueCampaigns`), so a scheduled campaign starts itself
+   it is what calls `GET /api/cron/sends` (`runDueCampaigns`), so a scheduled campaign starts itself
    and ongoing sending continues only while that timer is running. Do not invoke sync, send or research
    as a probe.
 
