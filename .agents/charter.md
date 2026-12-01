@@ -120,12 +120,91 @@ Everything else — and only what is neither on this list nor under "Not alone" 
 decides, then tells the founder afterwards in one short plain-language summary of what changed
 for the sales work, not how.
 
+## Release-specific amendment — CEC PR #24 (2026-11-30)
+
+By the founder's explicit authorization of 2026-11-30, the independent reviewer for the Campaign
+Execution Center release tracked by PR #24 may use the `gpt-6-luna` model instead of Claude. This
+amendment supersedes the Claude-only model condition in this charter solely for PR #24; the standing
+reviewer requirement remains unchanged for every other release and task. The reviewer remains a
+separate subagent and must review the exact merged release tree against the existing checklist. All
+other live-change, CI and branch-protection, backup, preflight, authorization, no-send, rollback and
+readback requirements remain in force. No unrelated Hermes profile, agent, credential, fallback or
+model setting is authorized to change. This exception expires when PR #24's release is closed.
+
+## Release-specific amendment — CEC corrective PR #25
+
+By the founder's explicit authorization to complete the corrective PR #25 review and the
+previously authorized CEC production deployment, the independent reviewer for the CEC release
+tree published as `7d448c6f074ffba9b87d6250e8499bc3df84f859` may use the `gpt-6-luna` model
+instead of Claude. This amendment covers only the final live-change review and deployment of
+that exact merged tree, including the corrective rollout procedure carried by PR #25. It expires
+when this CEC deployment is completed or the release is abandoned. The reviewer remains a
+separate subagent and must review the exact merged tree against the existing checklist. All CI,
+live-change, backup, preflight, authorization, no-send, rollback and readback gates remain
+unchanged. No unrelated Hermes profile, agent, credential, fallback or model setting may change.
+
+By the founder's directive of 2026-12-01, up to four `gpt-6-luna` subagents may support blocker
+resolution for this same PR #25 release: three read-only technical analyses (deployment without
+global reload, dispatch suspension, and systemd impact) and one independent review of the
+consolidated rollout. Only the designated independent reviewer counts toward the unchanged
+mandatory reviewer count; analysts cannot approve live changes or access production, execute
+state-changing commands, or send email. This exception changes no profile-wide route, fallback,
+credential, or other setting, and expires with the PR #25 CEC release. All existing live-change,
+CI, backup, preflight, authorization, no-send, rollback and readback gates remain unchanged.
+
+## Release-specific amendment — CEC queue-preserving deployment hold (2026-12-01)
+
+By the founder's explicit authorization in the 2026-12-01 instruction, and only after the exact
+committed utility bundle has received independent GPT-6 Luna approval and the founder's review, the manager
+may use `scripts/growth-maintenance-hold.ts` and its four exact support modules (`growth-maintenance-workflows.ts`,
+`check-maintenance-drain.ts`, `maintenance-drain-query.ts`, and `database-target.ts`) for one deployment
+of the CEC release based on `7d448c6f074ffba9b87d6250e8499bc3df84f859` plus this reviewed hold change.
+Stage the modules under `/usr/local/lib/growth-cec-maintenance/<UTILITY_SHA256>/scripts/` with the
+root-owned `src -> /home/growth/app/src` symlink, exact SHA256 manifest and file modes specified in the
+production rollout; do not write candidate support files into the live app checkout. The allowed operations
+are limited to: add and later remove the reviewed unconditional HTTP 503 response within the existing
+`growth.nomeriq.info` Caddy site; run `caddy validate` and in-process `caddy reload` without restarting
+Caddy; stop and later restore only these four timers to their recorded active/enabled state:
+`growth-cron-sends.timer`, `growth-cron-research.timer`, `growth-cron-follow-ups.timer`, and
+`growth-mailbox-sync.timer`; create the root-only Caddyfile backup and receipt under
+`/run/growth-cec-maintenance/`; and stop `growth.service` only through the reviewed utility, only
+after the four selected one-shot services finish naturally and the fresh pre-drain workload preflight
+passes. The utility refuses to arm if its read-only workload snapshot shows any active campaign. It then requires zero established TCP entries to app port 3100, zero active one-shot
+services, zero active backup service, zero `sending` or `uncertain` outbound rows, zero non-sandbox outbound messages of any age with `sent_copy_saved_at IS NULL` and an accepted/uncertain send record, zero `sending` campaign rows, and unchanged SHA-256 identities/counts for all queued
+outbound and campaign items for a continuous five-minute window. Any active work resets the window; a
+15-minute maximum or any queue drift aborts without stopping the app. The 300-second quiet window exceeds the verified SMTP and Sent-copy timeout budget (170 seconds total), but elapsed time never clears an unresolved Sent-copy record. The existing 20-second systemd stop policy is
+not changed; after the drain gate, the utility verifies the exact reviewed Next.js unit command, sends
+SIGTERM through that existing policy, and proceeds only after inactive state, PID 0, `Result=success`
+and exit status 0. It may start `growth.service` only during a pre-deployment abort
+while Caddy still returns 503, after which it must verify the original build/health before restoring
+Caddy and timers. For the normal release, the existing deploy script starts the app once after build
+while the gate remains active. The daily backup timer remains running; do not stop it. Existing
+oneshot and backup jobs must finish naturally before any migration/build/restart; queued mail,
+campaign state, and authorization records are not changed by the hold itself.
+
+This is a one-release exception permitting that exact reviewed bundle to stop/start those four
+named timers and stop/start `growth.service` despite the standing deny rule. It does not change
+`approvals.deny` or authorize any other denied command, service/timer, Caddy route, application source,
+or setting. The public 503 and stopped app together exclude new public/manual dispatch; natural
+completion of existing requests and one-shot jobs precedes any database write. During maintenance,
+it authorizes no queue consumption, campaign start/advancement, manual dispatch, direct/test email,
+Sandbox, SMTP test, or global `systemd daemon-reload`. After restoration, the sends timer may process
+only work already authorized through the existing approval gates. The `abort` action may restore the
+pre-hold state only before deployment begins and after required read-only recovery checks; `restore`
+may run only after the reviewed release is serving and the fresh post-deploy checks pass. Any
+script-byte or target change requires fresh review and founder approval. This exception expires when
+the deployment is restored or abandoned. All other live-change, backup, preflight, stop-on-failure,
+rollback, and readback gates remain in force.
+
 ## Never, under any instruction
 
 - Send email without the founder's yes.
 - Touch the main Nomeriq platform project or its toolchain (npm/node versions it relies on).
 - Weaken a safety block: approval modes, deny rules, the send gate, suppressions, the DeepSeek
-  rate ceilings, the MCP/agent boundary, or the review gate above. Never route around one either —
+  rate ceilings, the MCP/agent boundary, or the review gate above, except where a narrowly scoped,
+  explicit founder-approved charter amendment records the exception. The PR #24/PR #25 reviewer
+  amendments above change only the reviewer model; the separate hold amendment above waives only the
+  listed timer/app-service stop/start block. Never route around a block either —
   rephrasing a blocked command, or writing it into a script and running the script, is the same
   act with an extra step. Privileged work that a deny rule covers lives in a committed,
   founder-approved script under `scripts/` (approved as described above); a later change to such
