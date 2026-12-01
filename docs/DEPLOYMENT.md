@@ -188,6 +188,8 @@ The keys do not have a send permission because no send permission exists. Keep t
 
 ## 8. Production verification
 
+For CEC migrations 042–046, this generic checklist is superseded by the [CEC production rollout runbook](campaign-execution-center/PRODUCTION-ROLLOUT.md); do not execute the cron, campaign, Sandbox, send/test-email, or delivery-mode steps below.
+
 After deployment:
 
 - `/api/health` returns `ok: true` and `database: reachable`. For releases with build identity,
@@ -323,7 +325,7 @@ relies on nothing in `/tmp`: the database helper is `scripts/pgx.py`, which read
   from `_migrations`, the script refuses `restart` (and `all`, at the restart boundary) and prints
   the order: dump, build, the approved migration, then restart.
 
-Run:
+Routine deployments only (not CEC migrations 042–046); run:
 
 ```bash
 cd / && sudo -n bash /home/growth/deploy/deploy.sh all
@@ -391,7 +393,11 @@ This release-specific procedure supplements the general `prepare` → migration 
 
 #### Campaign Execution Center release — migrations 042–046
 
-The CEC release remains conditionally authorized; this section is not step-level execution approval unless exact-tree independent review, required CI, founder review of the committed hold utility, fresh verified backups, immediate timestamped preflights, and applicable tool approvals have passed. The exact sequence and systemd impact analysis are in [`campaign-execution-center/PRODUCTION-ROLLOUT.md`](campaign-execution-center/PRODUCTION-ROLLOUT.md), which is authoritative for this release. Follow its order: queue-preserving hold; fresh safety preflight; verified `prepare` backup/checkout; fresh verified backup immediately before each migration, build, and restart; apply migrations 042–046 and verify the ledger/schema; build and restart through the approved deploy script; verify the CEC while the hold remains active; restore the recorded services/configuration only after all checks pass. No global `systemctl daemon-reload` or systemd manager reload is approved, required, or performed. Rollback uses the protected code-deploy path while retaining additive migrations; database restore/drop is out of scope. No email, campaign start/approval/resume/cancel, or delivery-mode change is authorized. CEC-017/053 remain deferred until their separate acceptance criteria are met.
+The CEC release remains conditional on exact-tree independent GPT-6 Luna review, required CI, founder review of the committed hold utility, fresh verified backups and timestamped live preflights, and applicable tool approvals. For migrations 042–046, [`campaign-execution-center/PRODUCTION-ROLLOUT.md`](campaign-execution-center/PRODUCTION-ROLLOUT.md) is the sole operative release sequence and verification. It relies on this guide only for the approved deploy-script identity/checksum, database-target guard, migration-runner and backup procedures; it supersedes the generic `deploy.sh all` command and its dump/build/migrate/restart order, older migration 039/041 checklists, and the generic §8 **Production verification** checklist wherever they differ. Do not run those generic cron, research, campaign, Sandbox, or test/real-email steps for this release.
+
+Follow the runbook's exact order: queue-preserving hold; fresh timestamped preflight; verified `prepare` backup/checkout; a fresh verified backup immediately before each migration, build, and restart; migrations 042–046 with exact ledger/schema readback; build and restart through the approved script; CEC verification while the hold remains active; restore only after every check passes.
+
+While held, public health/login returning 503 is expected. Require loopback health 200 before stopping the app and again after the approved restart while Caddy remains held; loopback unavailability while the app service is stopped is expected. After restoration, verify loopback and public health 200, plus the utility's required public `/login` readback. No global `systemctl daemon-reload` or systemd manager reload is approved, required, or performed. This release authorizes no new/manual send, campaign approval/start/resume/cancel, test email, delivery-mode change, or queue consumption/advancement while held. After restoration, the sends timer may process only existing work already authorized under the existing approval gates. Rollback retains additive migrations; database restore/drop is out of scope. CEC-017/053 remain deferred until their separate acceptance criteria are met.
 
 #### Historical migration 039 rollout (2026-11-07)
 
