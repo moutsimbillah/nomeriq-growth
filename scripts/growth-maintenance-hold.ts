@@ -305,8 +305,12 @@ function readState(): HoldState {
   return state;
 }
 
-function readHealth(expectedCommit?: string, expectedSendMode?: string): Promise<{ commit: string; sendMode: string }> {
-  return fetch("http://127.0.0.1:3100/api/health", { signal: AbortSignal.timeout(5_000) })
+export function readHealth(expectedCommit?: string, expectedSendMode?: string): Promise<{ commit: string; sendMode: string }> {
+  return fetch("http://127.0.0.1:3100/api/health", {
+    // Keep the health-only probe out of the active-request count before the drain snapshot.
+    headers: { connection: "close" },
+    signal: AbortSignal.timeout(5_000),
+  })
     .then(async (response) => {
       if (!response.ok) fail("LOOPBACK_HEALTH_FAILED");
       const body = await response.json() as Record<string, unknown>;

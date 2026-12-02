@@ -294,25 +294,30 @@ describe("application stop and restoration rollback", () => {
     expect(canMarkDeployment(s.phase)).toBe(false);
   });
 
-  it("reinstates Caddy 503 when public restoration verification fails", () => {
+  it("restores timers under the 503 hold before exposing public access", () => {
     const s = state();
     s.phase = "deployment_started";
     s.deploymentStartedAt = "2026-12-01T00:00:00.000Z";
     const calls: string[] = [];
+    const active = new Set<string>();
     expect(() => restoreCaddyAndTimers(s, ["sends.timer"], {
       save: () => calls.push("save"),
       restoreCaddy: () => calls.push("restore-caddy"),
       validateCaddy: () => calls.push("validate-original"),
       reloadCaddy: () => calls.push("reload-original"),
-      verifyHealthy: () => { throw new Error("public health failed"); },
+      verifyHealthy: () => { calls.push("verify-public-health"); throw new Error("public health failed"); },
       reinstateHold: () => calls.push("reinstate-hold"),
-      startTimers: () => calls.push("start-timers"),
-      stopTimer: () => calls.push("stop-timer"),
-      timerActive: () => false,
+      startTimers: (units) => { calls.push("start-timers"); units.forEach((unit) => active.add(unit)); },
+      stopTimer: (unit) => { calls.push(`stop:${unit}`); active.delete(unit); },
+      timerActive: (unit) => active.has(unit),
       timerEnabled: () => true,
     })).toThrow("CADDY_RESTORE_FAILED_HOLD_REESTABLISHED");
+    expect(calls.indexOf("start-timers")).toBeLessThan(calls.indexOf("restore-caddy"));
+    expect(calls).toContain("verify-public-health");
+    expect(calls).toContain("stop:sends.timer");
     expect(calls).toContain("reinstate-hold");
-    expect(calls).not.toContain("start-timers");
+    expect(calls.indexOf("reinstate-hold")).toBeLessThan(calls.indexOf("stop:sends.timer"));
+    expect(active.size).toBe(0);
     expect(s.phase).toBe("deployment_started");
   });
 
@@ -345,6 +350,7 @@ describe("application stop and restoration rollback", () => {
   it("reports rollback failure without claiming restoration", () => {
     const s = state();
     s.phase = "caddy_restored";
+    const active = new Set<string>();
     expect(() => restoreCaddyAndTimers(s, ["sends.timer"], {
       save: () => {},
       restoreCaddy: () => { throw new Error("restore failed"); },
@@ -352,9 +358,9 @@ describe("application stop and restoration rollback", () => {
       reloadCaddy: () => {},
       verifyHealthy: () => {},
       reinstateHold: () => { throw new Error("rollback failed"); },
-      startTimers: () => {},
-      stopTimer: () => {},
-      timerActive: () => false,
+      startTimers: (units) => units.forEach((unit) => active.add(unit)),
+      stopTimer: (unit) => active.delete(unit),
+      timerActive: (unit) => active.has(unit),
       timerEnabled: () => true,
     })).toThrow("CADDY_RESTORE_ROLLBACK_INCOMPLETE");
     expect(s.phase).toBe("restore_rollback_failed");

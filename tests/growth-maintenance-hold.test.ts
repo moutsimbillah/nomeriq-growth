@@ -1,5 +1,27 @@
-import { describe, expect, it } from "vitest";
-import { addMaintenanceResponse, canAbortMaintenance, hasNextManualSigOverride, HOLD_TIMER_UNITS, isCleanAppStop, normalizeServingSha, removeMaintenanceResponse } from "../scripts/growth-maintenance-hold";
+import { describe, expect, it, vi } from "vitest";
+import { addMaintenanceResponse, canAbortMaintenance, hasNextManualSigOverride, HOLD_TIMER_UNITS, isCleanAppStop, normalizeServingSha, readHealth, removeMaintenanceResponse } from "../scripts/growth-maintenance-hold";
+
+describe("maintenance restore health probe", () => {
+  it("closes its loopback connection before the active-request drain check", async () => {
+    const originalFetch = globalThis.fetch;
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({
+      ok: true,
+      database: "reachable",
+      commit: "981885d",
+      sendMode: "live",
+    }), { status: 200, headers: { "content-type": "application/json" } }));
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      await expect(readHealth("981885d", "live")).resolves.toEqual({ commit: "981885d", sendMode: "live" });
+      expect(fetchMock).toHaveBeenCalledWith(
+        "http://127.0.0.1:3100/api/health",
+        expect.objectContaining({ headers: { connection: "close" } }),
+      );
+    } finally {
+      vi.stubGlobal("fetch", originalFetch);
+    }
+  });
+});
 
 const original = [
   "growth.nomeriq.info {",

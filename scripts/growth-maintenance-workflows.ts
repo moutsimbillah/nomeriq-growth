@@ -193,30 +193,7 @@ export function restoreCaddyAndTimers(
     finalPhase?: string;
   },
 ): void {
-  try {
-    ops.restoreCaddy();
-    ops.validateCaddy();
-    ops.reloadCaddy();
-    ops.verifyHealthy();
-    state.phase = "caddy_restored";
-    ops.save();
-  } catch {
-    try {
-      ops.reinstateHold();
-      state.phase = state.deploymentStartedAt ? "deployment_started" : "held";
-      ops.save();
-    } catch {
-      state.phase = "restore_rollback_failed";
-      ops.save();
-      throw new Error("CADDY_RESTORE_ROLLBACK_INCOMPLETE");
-    }
-    throw new Error("CADDY_RESTORE_FAILED_HOLD_REESTABLISHED");
-  }
-
-  try {
-    ops.startTimers(units);
-    if (units.some((unit) => !ops.timerActive(unit) || !ops.timerEnabled(unit))) throw new Error("TIMER_RESTORE_READBACK_FAILED");
-  } catch {
+  const stopRestoredTimers = (): boolean => {
     let rollbackOk = true;
     for (const unit of units) {
       try {
@@ -227,15 +204,51 @@ export function restoreCaddyAndTimers(
         rollbackOk = false;
       }
     }
+    return rollbackOk;
+  };
+
+  // Keep the public/manual dispatch gate in place until every previously active timer is restored.
+  try {
+    ops.startTimers(units);
+    if (units.some((unit) => !ops.timerActive(unit) || !ops.timerEnabled(unit))) throw new Error("TIMER_RESTORE_READBACK_FAILED");
+  } catch {
+    const timersStopped = stopRestoredTimers();
+    let holdReinstated = true;
     try {
       ops.reinstateHold();
     } catch {
-      rollbackOk = false;
+      holdReinstated = false;
     }
+    const rollbackOk = timersStopped && holdReinstated;
     state.phase = rollbackOk ? "timer_restore_failed" : "restore_rollback_failed";
     ops.save();
     throw new Error(rollbackOk ? "TIMER_RESTORE_FAILED_HOLD_REESTABLISHED" : "TIMER_RESTORE_ROLLBACK_INCOMPLETE");
   }
+
+  try {
+    ops.restoreCaddy();
+    ops.validateCaddy();
+    ops.reloadCaddy();
+    ops.verifyHealthy();
+    state.phase = "caddy_restored";
+    ops.save();
+  } catch {
+    let holdReinstated = true;
+    try {
+      ops.reinstateHold();
+    } catch {
+      holdReinstated = false;
+    }
+    // Re-close public/manual dispatch before stopping timers if Caddy may have opened.
+    const timersStopped = stopRestoredTimers();
+    const rollbackOk = timersStopped && holdReinstated;
+    state.phase = rollbackOk
+      ? (state.deploymentStartedAt ? "deployment_started" : "held")
+      : "restore_rollback_failed";
+    ops.save();
+    throw new Error(rollbackOk ? "CADDY_RESTORE_FAILED_HOLD_REESTABLISHED" : "CADDY_RESTORE_ROLLBACK_INCOMPLETE");
+  }
+
   state.phase = ops.finalPhase ?? "restored";
   ops.save();
 }
