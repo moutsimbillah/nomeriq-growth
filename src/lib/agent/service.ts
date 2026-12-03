@@ -44,6 +44,7 @@ import {
 } from "./apiKeys";
 import { ASSISTANT_SKILL } from "./instructions";
 import { EMAIL_TOOL_DEFINITIONS, runEmailAction } from "./email-tools";
+import { listProspectIdentities } from "./prospect-identities";
 
 const categoryEnum = z.enum([
   "forex",
@@ -322,6 +323,11 @@ async function executeAgentAction(
         limit,
       });
       result = { prospects, count: prospects.length };
+      break;
+    }
+    case "list_prospect_identities": {
+      requireScope(key, "research:read");
+      result = await listProspectIdentities(args);
       break;
     }
     case "get_prospect": {
@@ -712,6 +718,20 @@ export const TOOL_DEFINITIONS = [
           enum: ["verified", "candidate", "rejected"],
         },
         limit: { type: "integer", minimum: 1, maximum: 100 },
+      },
+      additionalProperties: false,
+    },
+    readOnly: true,
+  },
+  {
+    name: "list_prospect_identities",
+    description:
+      "Read prospect identities for a local duplicate-screening cache. Page by cursor through a complete export and periodically refresh the full cache. snapshot_at is informational only; concurrent changes can require another full refresh. Growth remains authoritative: call check_duplicate before deep qualification and rely on save_prospect's automatic duplicate protection.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        limit: { type: "integer", minimum: 1, maximum: 500, default: 100 },
+        cursor: { type: "string" },
       },
       additionalProperties: false,
     },
