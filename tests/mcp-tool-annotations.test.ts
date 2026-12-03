@@ -25,7 +25,7 @@ const WRITE_TOOLS = [
 
 describe("the MCP tool surface", () => {
   it("exposes the research inventory plus four approved narrow email tools", () => {
-    expect(tools.length).toBe(21);
+    expect(tools.length).toBe(22);
     for (const name of ["get_folder_counts", "list_folder", "list_follow_ups_due", "save_follow_up_drafts"]) expect(byName.has(name), name).toBe(true);
     expect(new Set(tools.map((tool) => tool.name)).size).toBe(tools.length);
   });
@@ -53,6 +53,7 @@ describe("the MCP tool surface", () => {
       "report_progress",
       "check_search_query",
       "search_prospects",
+      "list_prospect_identities",
       "get_prospect",
       "check_duplicate",
       "list_conversations",

@@ -127,6 +127,8 @@ Progress, remaining and automatic completion all use one rule: an effective elig
 
 After quick triage, before spending deep-research calls, call \`check_duplicate\` once with all known identities: business name, aliases, website, email, Instagram, YouTube, X, Telegram. Do not use a capped prospect list as a substitute. No repeated pre-save checking ritual is needed: \`save_prospect\` always rechecks under a database lock, even when this early check was skipped.
 
+An authorized agent may use \`list_prospect_identities\` to maintain a local, read-only identity cache for preliminary duplicate screening. Page through a complete export and periodically refresh the full cache. Pagination is deterministic by prospect ID, but concurrent changes are not captured in a transactionally consistent snapshot and may require another full refresh. This cache only reduces unnecessary lookups: it never replaces the mandatory authoritative \`check_duplicate\` before deep qualification or \`save_prospect\`'s automatic duplicate protection. Search-ledger requirements are unchanged.
+
 Compare against the whole Growth database. One business has one record. If a match exists, return the existing record to the founder. Do not create a second prospect. Do not overwrite founder-edited research or drafts.
 
 Identity is matched on: canonical website domain, normalized business name and aliases, a business-specific contact email, Instagram handle, YouTube channel, X handle, and Telegram handle. Business email domains are also compared with recorded websites and other business email domains. Free-mail/shared-service domains do not identify a company; different country domains or merely similar names are never guessed to be the same business.
