@@ -151,7 +151,7 @@ async function handleRpc(request: Request, message: Record<string, unknown>) {
       const failure = reportToolError(name, error);
       return rpcResult(request, id, {
         content: [{ type: "text", text: failure.message }],
-        structuredContent: { error: { code: failure.code } },
+        structuredContent: { error: { code: failure.code, message: failure.message, status: failure.status, ...(failure.reference ? { reference: failure.reference } : {}) } },
         isError: true,
       });
     }
