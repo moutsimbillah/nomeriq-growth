@@ -196,6 +196,14 @@ script-byte or target change requires fresh review and founder approval. This ex
 the deployment is restored or abandoned. All other live-change, backup, preflight, stop-on-failure,
 rollback, and readback gates remain in force.
 
+## Release-specific amendment — Prospect Identity Synchronization V2 (2026-12-05)
+
+By the founder's explicit authorization of 2026-12-05, for the Prospect Identity Synchronization V2 release whose initial feature candidate is `05fb061da432a4f909d414bdfbae4b6fea9aca16`, the separate independent reviewer may use `gpt-6-luna` instead of the configured Claude model. This exception applies only to independent review of the exact V2 release tree and the founder-approved eight-point `live-change-review` baseline; the reviewer receives the exact candidate and checklist, never manager reasoning, and does not implement the patch. Any code, checklist, rebase, merge, or other tree change after review requires a fresh review of the changed exact tree, including the earlier findings word-for-word and confirmation that each is resolved. The exception expires when this release is closed or abandoned. It does not change any reviewer/profile setting, authorize another model or release, waive a finding or any standing gate, or authorize a merge, live change, migration, or deployment.
+
+The founder also explicitly approved the eight-point checklist reproduced in `.agents/skills/live-change-review/SKILL.md` as this release's new baseline because the canonical prior checklist was not located in the accessible checkout/history/catalog. This is a new-baseline adoption, not a claim that a literal old/new comparison occurred. The baseline is not operative until the independent reviewer confirms that the baseline together with this charter preserves every standing gate; this exception replaces only the unavailable-old-text comparison for this release. Every other charter requirement remains in force, including stop-on-failure/no further live writes except a pre-reviewed undo, word-for-word prior-finding treatment on changed-tree review, and the founder's yes for a live change that is not both additive and reversible or for a privileged script covered by a deny rule.
+
+Separately, the founder authorized publishing the feature branch, opening a PR, running required CI, and deployment preparation. That authorization does not authorize merge or production migration/deployment; separate live-change authorization and all applicable gates remain required. All CI, branch-protection, rehearsal, backup, preflight, least-privilege, no-send, rollback, and readback requirements remain unchanged.
+
 ## Never, under any instruction
 
 - Send email without the founder's yes.
