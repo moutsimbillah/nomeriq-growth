@@ -105,12 +105,15 @@ describe("list_prospect_identities", () => {
     expect(new Set(exported).size).toBe(rowCount);
   });
 
-  it("replays identity migrations without duplicate triggers and protects feed tables", async () => {
+  it("replays identity migrations without duplicate triggers and uses non-escalating guard locks", async () => {
     const db = await getDb();
     await db.exec(await fs.readFile("src/db/migrations/047_prospect_identity_sync.sql", "utf8"));
     const correction = await fs.readFile("src/db/migrations/048_dedupe_duplicate_link_identity_events.sql", "utf8");
     await db.exec(correction);
     await db.exec(correction);
+    const guardMigration = await fs.readFile("src/db/migrations/049_prospect_identity_guard_advisory_lock.sql", "utf8");
+    await db.exec(guardMigration);
+    await db.exec(guardMigration);
     const tables = await db.query<{ relname: string; relrowsecurity: boolean }>(
       "SELECT relname, relrowsecurity FROM pg_class WHERE relname IN ('identity_sync_clock','prospect_identity_changes')",
     );
@@ -120,6 +123,20 @@ describe("list_prospect_identities", () => {
       "SELECT count(*)::text AS count FROM pg_trigger WHERE tgname LIKE 'growth_%_identity_change_log' AND NOT tgisinternal",
     );
     expect(triggers.rows[0].count).toBe("4");
+    const guards = await db.query<{ proname: string; prosrc: string }>(`SELECT p.proname, p.prosrc
+      FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+      WHERE n.nspname='public' AND p.proname IN (
+        'growth_guard_prospect_identity','growth_guard_prospect_email',
+        'growth_guard_prospect_alias','growth_guard_prospect_audience'
+      )`);
+    expect(guards.rows.map((row) => row.proname).sort()).toEqual([
+      "growth_guard_prospect_alias", "growth_guard_prospect_audience",
+      "growth_guard_prospect_email", "growth_guard_prospect_identity",
+    ]);
+    expect(guards.rows.every((row) =>
+      row.prosrc.includes("pg_catalog.pg_advisory_xact_lock(1970241711, 49049)") &&
+      !row.prosrc.includes("LOCK TABLE prospects"),
+    )).toBe(true);
   });
 
   it("deduplicates active duplicate-link events and ignores inactive edits", async () => {
