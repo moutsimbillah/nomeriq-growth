@@ -3,11 +3,12 @@ import { getDb } from "@/lib/db/client";
 import { AppError } from "@/lib/utils";
 
 const uuid = z.string().uuid();
+const maxSignedBigint = 9_223_372_036_854_775_807n;
 const legacyCursorSchema = z.object({
   version: z.literal(1),
   afterId: uuid,
   exportStartedAt: z.string().datetime({ offset: false }),
-  totalCount: z.number().int().nonnegative(),
+  totalCount: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
 }).strict();
 const inputSchema = z.object({
   limit: z.number().int().min(1).max(500).default(100),
@@ -35,14 +36,18 @@ function parseFullCursor(value: string): { afterId: string; totalCount: number; 
     const id = uuid.safeParse(match[1]);
     const totalCount = Number.parseInt(match[2], 36);
     const startedMs = Number.parseInt(match[3], 36);
-    if (!id.success || !Number.isSafeInteger(totalCount) || totalCount < 0 || !Number.isSafeInteger(startedMs) || startedMs < 0 || !Number.isFinite(new Date(startedMs).getTime())) {
+    if (!id.success || !Number.isSafeInteger(totalCount) || totalCount < 0 || totalCount.toString(36) !== match[2] ||
+        !Number.isSafeInteger(startedMs) || startedMs < 0 || startedMs.toString(36) !== match[3] ||
+        !Number.isFinite(new Date(startedMs).getTime())) {
       return invalidCursor("Pagination cursor is malformed.");
     }
     return { afterId: match[1], totalCount, startedMs };
   }
   // Transition: accept already-issued v1 base64url cursors until they naturally expire.
   try {
-    const legacy = legacyCursorSchema.safeParse(JSON.parse(Buffer.from(value, "base64url").toString("utf8")));
+    const decoded = Buffer.from(value, "base64url").toString("utf8");
+    if (Buffer.from(decoded, "utf8").toString("base64url") !== value) return invalidCursor("Pagination cursor is not canonical.");
+    const legacy = legacyCursorSchema.safeParse(JSON.parse(decoded));
     if (legacy.success) return {
       afterId: legacy.data.afterId,
       totalCount: legacy.data.totalCount,
@@ -58,6 +63,9 @@ function encodeIncrementalCursor(afterSeq: string, watermark: string, since: str
 function parseIncrementalCursor(value: string) {
   const match = /^i1\.(0|[1-9][0-9]{0,18})\.(0|[1-9][0-9]{0,18})\.(0|[1-9][0-9]{0,18})$/.exec(value);
   if (!match) return invalidCursor("Incremental cursor is malformed or unsupported.", "unsupported_cursor_version");
+  if ([match[1], match[2], match[3]].some((value) => BigInt(value) > maxSignedBigint)) {
+    return invalidCursor("Incremental cursor exceeds the database sequence range.");
+  }
   return { afterSeq: match[1], watermark: match[2], since: match[3] };
 }
 
@@ -181,7 +189,6 @@ async function listIdentityChanges(input: z.infer<typeof inputSchema>) {
   const cursor = input.cursor ? parseIncrementalCursor(input.cursor) : null;
   const since = cursor?.since ?? input.checkpoint!;
   if (cursor && input.checkpoint !== since) invalidCheckpoint("Incremental cursor does not match the supplied checkpoint.");
-  const maxSignedBigint = 9_223_372_036_854_775_807n;
   if (BigInt(since) > maxSignedBigint) invalidCheckpoint("Checkpoint is unsupported.");
   const db = await getDb();
   const liveWatermark = (await db.query<{ watermark: string }>(

@@ -21,7 +21,7 @@ const key = {
 };
 const prefix = "71111111-1111-4111-8111-";
 const firstId = `${prefix}000000000001`;
-const rowCount = 520;
+const rowCount = 800;
 
 beforeAll(async () => {
   const db = await getDb();
@@ -99,7 +99,7 @@ describe("list_prospect_identities", () => {
     } while (cursor);
 
     const exported = ids.filter((id) => id.startsWith(prefix));
-    expect(pages).toBe(4);
+    expect(pages).toBe(Math.ceil(total / 137));
     expect(total).toBeGreaterThanOrEqual(rowCount);
     expect(exported).toHaveLength(rowCount);
     expect(new Set(exported).size).toBe(rowCount);
@@ -114,6 +114,12 @@ describe("list_prospect_identities", () => {
     const guardMigration = await fs.readFile("src/db/migrations/049_prospect_identity_guard_advisory_lock.sql", "utf8");
     await db.exec(guardMigration);
     await db.exec(guardMigration);
+    const createdAtMigration = await fs.readFile("src/db/migrations/050_track_prospect_created_at_identity_changes.sql", "utf8");
+    await db.exec(createdAtMigration);
+    await db.exec(createdAtMigration);
+    const guardHardeningMigration = await fs.readFile("src/db/migrations/051_harden_identity_guard_search_path_and_dependent_events.sql", "utf8");
+    await db.exec(guardHardeningMigration);
+    await db.exec(guardHardeningMigration);
     const tables = await db.query<{ relname: string; relrowsecurity: boolean }>(
       "SELECT relname, relrowsecurity FROM pg_class WHERE relname IN ('identity_sync_clock','prospect_identity_changes')",
     );
@@ -123,7 +129,7 @@ describe("list_prospect_identities", () => {
       "SELECT count(*)::text AS count FROM pg_trigger WHERE tgname LIKE 'growth_%_identity_change_log' AND NOT tgisinternal",
     );
     expect(triggers.rows[0].count).toBe("4");
-    const guards = await db.query<{ proname: string; prosrc: string }>(`SELECT p.proname, p.prosrc
+    const guards = await db.query<{ proname: string; prosrc: string; proconfig: string[] | null }>(`SELECT p.proname, p.prosrc, p.proconfig
       FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
       WHERE n.nspname='public' AND p.proname IN (
         'growth_guard_prospect_identity','growth_guard_prospect_email',
@@ -137,6 +143,12 @@ describe("list_prospect_identities", () => {
       row.prosrc.includes("pg_catalog.pg_advisory_xact_lock(1970241711, 49049)") &&
       !row.prosrc.includes("LOCK TABLE prospects"),
     )).toBe(true);
+    expect(guards.rows.every((row) =>
+      row.proconfig?.some((setting) => /^search_path=pg_catalog, ?public$/.test(setting)),
+    )).toBe(true);
+    expect(guards.rows.every((row) => row.prosrc.includes("public.growth_find_identity_matches"))).toBe(true);
+    expect(guards.rows.find((row) => row.proname === "growth_guard_prospect_identity")?.prosrc)
+      .toContain("public.growth_identity_domain");
   });
 
   it("deduplicates active duplicate-link events and ignores inactive edits", async () => {
@@ -190,6 +202,63 @@ describe("list_prospect_identities", () => {
     }
   });
 
+  it("emits incremental upserts when only created_at changes", async () => {
+    const db = await getDb();
+    const id = crypto.randomUUID();
+    const createdAt = "1999-01-01T00:00:00.000Z";
+    try {
+      await db.query(
+        "INSERT INTO prospects (id,business_name,name_key,categories) VALUES ($1::uuid,$2,$3,'[]'::jsonb)",
+        [id, `Created-at fixture ${id}`, `created-at-${id}`],
+      );
+      const baseline = await listProspectIdentities({ limit: 1 });
+      const checkpoint = baseline.sync_checkpoint!;
+      await db.query("UPDATE prospects SET created_at=$2::timestamptz WHERE id=$1::uuid", [id, createdAt]);
+
+      let page = await listProspectIdentities({ checkpoint, limit: 500 });
+      const changes = [...page.changes];
+      while (page.next_cursor) {
+        page = await listProspectIdentities({ checkpoint, cursor: page.next_cursor, limit: 500 });
+        changes.push(...page.changes);
+      }
+      const update = changes.find((change) => change.id === id && change.operation === "upsert");
+      expect(update?.record?.created_at).toBe(createdAt);
+    } finally {
+      await db.query("DELETE FROM prospects WHERE id=$1::uuid", [id]);
+    }
+  });
+
+  it("emits dependent upserts when an active canonical business name changes", async () => {
+    const db = await getDb();
+    const canonicalId = crypto.randomUUID();
+    const duplicateId = crypto.randomUUID();
+    const linkId = crypto.randomUUID();
+    const renamedBusiness = `Canonical renamed ${canonicalId}`;
+    try {
+      await db.query(`INSERT INTO prospects (id,business_name,name_key,categories)
+        VALUES ($1::uuid,$2,$3,'[]'::jsonb),($4::uuid,$5,$6,'[]'::jsonb)`, [
+        canonicalId, `Canonical ${canonicalId}`, `canonical-${canonicalId}`,
+        duplicateId, `Duplicate ${duplicateId}`, `duplicate-${duplicateId}`,
+      ]);
+      await db.query(`INSERT INTO prospect_duplicate_links (id,prospect_id,canonical_prospect_id,previous_state)
+        VALUES ($1::uuid,$2::uuid,$3::uuid,'{}'::jsonb)`, [linkId, duplicateId, canonicalId]);
+      const checkpoint = (await listProspectIdentities({ limit: 1 })).sync_checkpoint!;
+      await db.query("UPDATE prospects SET business_name=$2, updated_at=clock_timestamp() WHERE id=$1::uuid", [canonicalId, renamedBusiness]);
+
+      let page = await listProspectIdentities({ checkpoint, limit: 500 });
+      const changes = [...page.changes];
+      while (page.next_cursor) {
+        page = await listProspectIdentities({ checkpoint, cursor: page.next_cursor, limit: 500 });
+        changes.push(...page.changes);
+      }
+      const dependent = changes.find((change) => change.id === duplicateId && change.operation === "upsert");
+      expect(dependent?.record?.duplicate_of).toEqual({ id: canonicalId, business_name: renamedBusiness });
+    } finally {
+      await db.query("DELETE FROM prospect_duplicate_links WHERE id=$1::uuid", [linkId]);
+      await db.query("DELETE FROM prospects WHERE id=ANY($1::uuid[])", [[canonicalId, duplicateId]]);
+    }
+  });
+
   it("keeps full cursors readable and accepts existing v1 cursors", async () => {
     const first = await listProspectIdentities({ limit: 2 });
     expect(first.next_cursor).toMatch(/^p2\.[0-9a-f-]{36}\.[0-9a-z]+\.[0-9a-z]+$/i);
@@ -203,6 +272,32 @@ describe("list_prospect_identities", () => {
     const resumed = await listProspectIdentities({ limit: 2, cursor: legacy });
     expect(resumed.records[0].id).not.toBe(first.records[0].id);
     expect(resumed.total_count).toBe(first.total_count);
+
+    const [version, id, count, started] = first.next_cursor!.split(".");
+    await expect(listProspectIdentities({ cursor: `${version}.${id}.0${count}.${started}` }))
+      .rejects.toMatchObject({ code: "invalid_cursor" });
+    await expect(listProspectIdentities({ cursor: `${version}.${id}.${count.toUpperCase()}.${started}` }))
+      .rejects.toMatchObject({ code: "invalid_cursor" });
+
+    const legacyPayloads = [1, 10, 100].map((totalCount) => JSON.stringify({
+      version: 1, afterId: first.records[0].id, exportStartedAt: first.snapshot_at, totalCount,
+    }));
+    const nonAlignedPayload = legacyPayloads.find((payload) => Buffer.byteLength(payload) % 3 !== 0)!;
+    const canonicalLegacy = Buffer.from(nonAlignedPayload, "utf8").toString("base64url");
+    const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    const nonCanonicalLegacy = [...alphabet]
+      .map((character) => `${canonicalLegacy.slice(0, -1)}${character}`)
+      .find((candidate) => candidate !== canonicalLegacy && Buffer.from(candidate, "base64url").toString("utf8") === nonAlignedPayload);
+    expect(nonCanonicalLegacy).toBeDefined();
+    await expect(listProspectIdentities({ cursor: nonCanonicalLegacy! }))
+      .rejects.toMatchObject({ code: "invalid_cursor" });
+
+    const unsafeLegacy = Buffer.from(JSON.stringify({
+      version: 1, afterId: first.records[0].id, exportStartedAt: first.snapshot_at,
+      totalCount: Number.MAX_SAFE_INTEGER + 1,
+    })).toString("base64url");
+    await expect(listProspectIdentities({ cursor: unsafeLegacy }))
+      .rejects.toMatchObject({ code: "invalid_cursor" });
     await expect(listProspectIdentities({ limit: 2, cursor: "p9.unsupported" }))
       .rejects.toMatchObject({ code: "unsupported_cursor_version" });
   });
@@ -252,6 +347,84 @@ describe("list_prospect_identities", () => {
     const deleted = await listProspectIdentities({ checkpoint: page.checkpoint!, limit: 10 });
     expect(deleted.changes).toContainEqual(expect.objectContaining({ id, operation: "delete", record: null }));
     await db.query("DELETE FROM prospects WHERE id::text LIKE 'f0000000-0000-4000-8000-%'");
+  });
+
+  it("converges concurrent delete-recreate and insert across full export and interrupted incremental replay", async () => {
+    const db = await getDb();
+    const boundaryId = "00000000-0000-4000-8000-000000000001";
+    const createdId = "ffffffff-ffff-4fff-8fff-ffffffffffff";
+    await db.query("DELETE FROM prospects WHERE id = ANY($1::uuid[])", [[boundaryId, createdId]]);
+    try {
+      await db.query(`INSERT INTO prospects (id,business_name,name_key,categories)
+        VALUES ($1::uuid,'Sync boundary fixture','sync-boundary-fixture','[]'::jsonb)`, [boundaryId]);
+      const first = await listProspectIdentities({ limit: 137 });
+      const initialCheckpoint = first.sync_checkpoint!;
+      expect(first.records[0]?.id).toBe(boundaryId);
+      const staged = new Map(first.records.map((record) => [record.id, record]));
+
+      await db.transaction(async (tx) => {
+        await tx.query("DELETE FROM prospects WHERE id=$1::uuid", [boundaryId]);
+        await tx.query(`INSERT INTO prospects (id,business_name,name_key,categories)
+          VALUES ($1::uuid,'Sync boundary recreated','sync-boundary-recreated','[]'::jsonb)`, [boundaryId]);
+        await tx.query(`INSERT INTO prospects (id,business_name,name_key,categories)
+          VALUES ($1::uuid,'Sync created during export','sync-created-during-export','[]'::jsonb)`, [createdId]);
+      });
+
+      let page = first;
+      let fullPageCount = 1;
+      while (page.next_cursor) {
+        page = await listProspectIdentities({ limit: 137, cursor: page.next_cursor });
+        fullPageCount += 1;
+        expect(page.snapshot_at).toBe(first.snapshot_at);
+        expect(page.total_count).toBe(first.total_count);
+        expect(page.sync_checkpoint).toBeNull();
+        for (const record of page.records) staged.set(record.id, record);
+      }
+      expect(fullPageCount).toBe(Math.ceil((first.total_count + 1) / 137));
+      expect(staged.size).toBe(first.total_count + 1);
+      expect(staged.get(boundaryId)?.business_name).toBe("Sync boundary fixture");
+      expect(staged.get(createdId)?.business_name).toBe("Sync created during export");
+
+      const abandoned = await listProspectIdentities({ checkpoint: initialCheckpoint, limit: 1 });
+      expect(abandoned.has_more).toBe(true);
+      expect(abandoned.checkpoint).toBeNull();
+      const retry = await listProspectIdentities({ checkpoint: initialCheckpoint, limit: 1 });
+      expect(retry.changes).toEqual(abandoned.changes);
+
+      let stagedBatch = new Map(staged);
+      let batch = retry;
+      let incrementalPages = 0;
+      while (true) {
+        incrementalPages += 1;
+        for (const change of batch.changes) {
+          if (change.operation === "delete") stagedBatch.delete(change.id);
+          else if (change.record) stagedBatch.set(change.id, change.record);
+        }
+        if (!batch.next_cursor) {
+          expect(batch.checkpoint).toBe(batch.watermark);
+          break;
+        }
+        expect(batch.checkpoint).toBeNull();
+        expect(initialCheckpoint).toBe(first.sync_checkpoint);
+        batch = await listProspectIdentities({
+          checkpoint: initialCheckpoint, cursor: batch.next_cursor, limit: 1,
+        });
+      }
+      expect(incrementalPages).toBeGreaterThan(1);
+      expect(stagedBatch.get(boundaryId)?.business_name).toBe("Sync boundary recreated");
+      expect(stagedBatch.has(createdId)).toBe(true);
+
+      const currentIds = new Set<string>();
+      let current = await listProspectIdentities({ limit: 500 });
+      while (true) {
+        for (const record of current.records) currentIds.add(record.id);
+        if (!current.next_cursor) break;
+        current = await listProspectIdentities({ limit: 500, cursor: current.next_cursor });
+      }
+      expect([...stagedBatch.keys()].sort()).toEqual([...currentIds].sort());
+    } finally {
+      await db.query("DELETE FROM prospects WHERE id = ANY($1::uuid[])", [[boundaryId, createdId]]);
+    }
   });
 
   it("supports a full cache refresh after records change", async () => {
@@ -341,6 +514,9 @@ describe("list_prospect_identities", () => {
     await expect(listProspectIdentities({ updated_since: "yesterday" })).rejects.toMatchObject({ code: "invalid_arguments" });
     await expect(listProspectIdentities({ cursor: "not-a-cursor" })).rejects.toMatchObject({ code: "invalid_cursor" });
     await expect(listProspectIdentities({ checkpoint: "9".repeat(20) })).rejects.toMatchObject({ code: "invalid_checkpoint" });
+    await expect(listProspectIdentities({
+      checkpoint: "0", cursor: "i1.9223372036854775808.9223372036854775808.0",
+    })).rejects.toMatchObject({ code: "invalid_cursor" });
     const future = await listProspectIdentities({ limit: 1 });
     await expect(listProspectIdentities({ checkpoint: (BigInt(future.sync_checkpoint!) + 1n).toString() }))
       .rejects.toMatchObject({ code: "invalid_checkpoint" });

@@ -25,6 +25,12 @@ If a run is interrupted, discard or retain the staged batch and replay from the 
 
 Use one locally scheduled task only if the client environment supports it; never run more than one scheduler/manual sync writer for the same cache. Shared research subagents read the existing identity file without additional MCP calls. Growth does not control external agent schedules or filesystem permissions. Periodically perform a complete export and count reconciliation to detect client-side corruption.
 
+## Change-log retention and resynchronization policy
+
+The initial release retains identity-change events indefinitely: there is no time-to-live, compaction, or checkpoint expiration. Do not prune or rewrite the change log. At least monthly, record feed-table/index size, event count and 30-day growth, database free-space headroom, and backup-storage headroom. Escalate before projected 90-day feed and backup growth consumes half of available headroom; do not address growth by deleting events.
+
+Run a complete export and authoritative count reconciliation at least once every 30 days, and immediately after an `invalid_checkpoint`, unsupported cursor, unknown checkpoint, or local-cache integrity failure. Stage the full export, validate unique IDs and counts, fetch incremental changes from its initial watermark, then atomically publish the cache and completed checkpoint together. If any future retention change is approved, it must add a server-enforced minimum retained sequence and reject older checkpoints with `invalid_checkpoint`; clients then perform the same atomic full resynchronization. Retention/compaction itself requires a separately reviewed additive migration and explicit release approval.
+
 ## Security and duplicate protection
 
 The cache is only a preliminary local filter. A missing cached identity never proves a candidate is new. Always use Growth's authoritative `check_duplicate` before deep qualification; `save_prospect` repeats server-side locked duplicate checks and database protections. Never auto-merge fuzzy matches. This tool exports identity fields only, not private notes, conversations, drafts, credentials or research contents.
