@@ -3,13 +3,14 @@ import { NextResponse } from "next/server";
 
 import { getSessionUser } from "@/lib/auth/session";
 import { assertSameOrigin } from "@/lib/auth/request";
-import { DEFAULT_SCOPES, type ApiScope } from "@/lib/agent/scopes";
+import { DEFAULT_OAUTH_SCOPES, type ApiScope } from "@/lib/agent/scopes";
 import { loginRedirectUrl, publicOrigin } from "@/lib/app-url";
 import {
   AUTH_CODE_TTL_SECONDS,
   clientAllowsRedirect,
   createAuthorizationCode,
   getOAuthClient,
+  isValidS256PkceChallenge,
   scopesFromRequest,
 } from "@/lib/oauth/server";
 
@@ -94,12 +95,19 @@ export async function GET(request: Request) {
   if (!(await clientAllowsRedirect(clientId, redirectUri))) {
     return errorPage("That redirect_uri is not registered for this connector.");
   }
+  if (!isValidS256PkceChallenge(
+    url.searchParams.get("code_challenge"),
+    url.searchParams.get("code_challenge_method"),
+  )) {
+    return errorPage("A valid code_challenge using code_challenge_method=S256 is required.");
+  }
 
   const user = await getSessionUser();
   if (!user) {
     // Built from APP_URL so the founder is asked to sign in on the public origin.
     return NextResponse.redirect(loginRedirectUrl(url.pathname + url.search, request));
   }
+  if (user.role !== "founder") return errorPage("Only the founder can approve OAuth access.", 403);
 
   let requested: string[];
   try {
@@ -124,17 +132,24 @@ export async function GET(request: Request) {
   const fields = CONSENT_FIELDS.map((name, index) =>
     `<input type="hidden" name="${name}" value="${escapeHtml(values[index])}">`,
   ).join("") + `<input type="hidden" name="consent_ticket" value="${ticket}">`;
-  const optional = requested.filter((scope) => !(DEFAULT_SCOPES as readonly string[]).includes(scope));
+  const optional = requested.filter((scope) => !(DEFAULT_OAUTH_SCOPES as readonly string[]).includes(scope));
   const standard = requested.filter((scope) => !optional.includes(scope));
   const describe = (scope: string) => `${DESCRIPTIONS[scope as ApiScope]} <code>${scope}</code>`;
+
+  // The registered redirect host is shown beside the self-declared client name: registration is
+  // open, so the name alone cannot tell the founder who would actually receive the code.
+  const redirectHost = new URL(redirectUri).host;
 
   return page(
     "Authorize connector",
     `<h1>Authorize “${escapeHtml(client.client_name)}”</h1>
      <p>This connector is requesting Growth permissions as <strong>${escapeHtml(user.email)}</strong>.</p>
+     <p>If you approve, the authorization code is sent to
+        <code>${escapeHtml(redirectHost)}</code>. That destination was registered by the connector
+        itself and is not verified by Growth.</p>
      <form method="post" action="/api/oauth/authorize">${fields}
        ${standard.length ? `<p>Approving grants these requested research permissions:</p><ul>${standard.map((scope) => `<li>${describe(scope)}</li>`).join("")}</ul>` : ""}
-       ${optional.length ? `<p>Email permissions are optional and off by default. Select only those you approve:</p><ul>${optional.map((scope) => `<li><label><input type="checkbox" name="approved_scope" value="${scope}"> ${describe(scope)}</label></li>`).join("")}</ul>` : ""}
+       ${optional.length ? `<p>Additional permissions are optional and off by default. Select only those you approve:</p><ul>${optional.map((scope) => `<li><label><input type="checkbox" name="approved_scope" value="${scope}"> ${describe(scope)}</label></li>`).join("")}</ul>` : ""}
        <p>It can never approve, queue or send email, delete records, change settings, or start, stop or cancel research jobs.</p>
        <div class="row">
          <button type="submit" name="decision" value="approve">Approve</button>
@@ -162,6 +177,7 @@ export async function POST(request: Request) {
 
   const user = await getSessionUser();
   if (!user) return errorPage("Sign in to Growth first, then reopen the connector.", 401);
+  if (user.role !== "founder") return errorPage("Only the founder can approve OAuth access.", 403);
   const ticket = String(form.get("consent_ticket") ?? "");
   const consent = pendingConsents.get(ticket);
   if (!consent || consent.userId !== user.id || consent.expiresAt <= Date.now() ||
@@ -172,7 +188,7 @@ export async function POST(request: Request) {
   // The bound scope is literal: an empty approved grant must NOT become defaults.
   const requested = scope.split(/\s+/).filter(Boolean);
   const selected = [...new Set(form.getAll("approved_scope").map(String))];
-  if (selected.some((entry) => !requested.includes(entry) || (DEFAULT_SCOPES as readonly string[]).includes(entry))) {
+  if (selected.some((entry) => !requested.includes(entry) || (DEFAULT_OAUTH_SCOPES as readonly string[]).includes(entry))) {
     return errorPage("A permission was not part of this consent request.", 403);
   }
   pendingConsents.delete(ticket);
@@ -191,7 +207,7 @@ export async function POST(request: Request) {
     clientId,
     redirectUri,
     scope: requested.filter((entry) =>
-      (DEFAULT_SCOPES as readonly string[]).includes(entry) || selected.includes(entry),
+      (DEFAULT_OAUTH_SCOPES as readonly string[]).includes(entry) || selected.includes(entry),
     ).join(" "),
     userId: user.id,
     codeChallenge: challenge || null,

@@ -15,11 +15,15 @@ export async function GET(request: Request) {
       issuer: origin,
       authorization_endpoint: `${origin}/api/oauth/authorize`,
       token_endpoint: `${origin}/api/oauth/token`,
+      revocation_endpoint: `${origin}/api/oauth/revoke`,
       registration_endpoint: `${origin}/api/oauth/register`,
       response_types_supported: ["code"],
       grant_types_supported: ["authorization_code", "refresh_token"],
       code_challenge_methods_supported: ["S256"],
-      token_endpoint_auth_methods_supported: ["client_secret_post", "client_secret_basic", "none"],
+      // New DCR clients are public and use PKCE; legacy registered confidential clients
+      // remain supported with client_secret_post until explicitly rotated/re-registered.
+      token_endpoint_auth_methods_supported: ["none", "client_secret_post"],
+      revocation_endpoint_auth_methods_supported: ["none", "client_secret_post"],
       scopes_supported: SUPPORTED_SCOPES,
       service_documentation: `${origin}/login`,
     },

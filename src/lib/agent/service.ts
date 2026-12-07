@@ -666,7 +666,7 @@ export const TOOL_DEFINITIONS = [
   {
     name: "report_progress",
     description:
-      "Report the target and qualified-target progress, plus raw verified-record and stored-email totals, drafts, duplicates rejected, remaining and recorded stop reason from the database. Only effective eligible Tier 1 / Other leads count toward a target; email-no-website, Category B, excluded, founder-rejected, unassessed, archived and linked-duplicate records do not. A raw stored email total may include an address the founder typed, so never present it as qualified progress. Deprecated aliases keep their old names with the corrected values: `newVerifiedLeads` mirrors `qualifiedTargetLeads`, `publishedContactEmails` mirrors `verifiedRecordsWithEmail`.",
+      "Read authoritative database progress counts and job summaries. Requires the `progress:read` scope. Only effective eligible Tier 1 / Other leads count toward target progress; raw stored email totals are not qualified progress.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
     readOnly: true,
   },
@@ -726,12 +726,13 @@ export const TOOL_DEFINITIONS = [
   {
     name: "list_prospect_identities",
     description:
-      "Read prospect identities for a local duplicate-screening cache. Page by cursor through a complete export and periodically refresh the full cache. snapshot_at is informational only; concurrent changes can require another full refresh. Growth remains authoritative: call check_duplicate before deep qualification and rely on save_prospect's automatic duplicate protection.",
+      "Read prospect identity cache pages. Requires only `research:read` (no research/draft write, email, campaign or workspace scopes). For a full export omit cursor/checkpoint and follow next_cursor to the final page; save the first page's sync_checkpoint only after applying every page, then use checkpoint for incremental changes. Incremental cursors are page tokens: replay safely, apply changes idempotently, and persist the returned checkpoint only after the entire fixed-watermark batch is applied. Includes upserts and removals, including archived, rejected and linked duplicate identities. Page cursors are stable/readable and legacy valid cursors remain accepted. This is a convergence protocol rather than a long-lived transaction snapshot. Periodically do a full reconciliation. The local cache only screens duplicates; `check_duplicate` before deep qualification and save_prospect's server-side protection remain mandatory.",
     inputSchema: {
       type: "object",
       properties: {
         limit: { type: "integer", minimum: 1, maximum: 500, default: 100 },
-        cursor: { type: "string" },
+        cursor: { type: "string", description: "Page cursor; omit to start a full export or incremental batch." },
+        checkpoint: { type: "string", pattern: "^(0|[1-9][0-9]*)$", description: "Completed decimal sync checkpoint for incremental changes. Do not combine with a full-export cursor." }
       },
       additionalProperties: false,
     },

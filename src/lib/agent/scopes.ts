@@ -34,3 +34,9 @@ export const DEFAULT_SCOPES = [
   "progress:read",
   "product_truth:read",
 ] as const;
+
+/** OAuth connector defaults are deliberately read-only; broader scopes require explicit consent. */
+export const DEFAULT_OAUTH_SCOPES = [
+  "research:read",
+  "product_truth:read",
+] as const;

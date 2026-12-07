@@ -18,7 +18,14 @@ export const publicUrl = z.string().url().refine(value => {
   const u = new URL(value);
   return ["http:", "https:"].includes(u.protocol) && !u.username && !u.password;
 }, "A public HTTP(S) source URL without credentials is required.");
-export const observedDate = z.string().datetime({ offset: true }).refine(value => Date.parse(value) <= Date.now(), "An observation cannot be dated in the future.");
+/**
+ * Observations must not be dated ahead of the server clock. The small tolerance absorbs ordinary
+ * clock skew — a process, container or VM whose wall clock steps backwards by milliseconds — so a
+ * value generated microseconds earlier in the same request is never rejected as "future".
+ * A genuinely wrong date is still refused.
+ */
+export const OBSERVED_DATE_TOLERANCE_MS = 5_000;
+export const observedDate = z.string().datetime({ offset: true }).refine(value => Date.parse(value) <= Date.now() + OBSERVED_DATE_TOLERANCE_MS, "An observation cannot be dated in the future.");
 export const findingSchema = z.object({
   area: z.enum(["paid_signals", "markets", "email", "identity", "activity", "delivery", "membership", "dashboard", "publishing", "performance", "payments", "app", "gap"]),
   summary: z.string().trim().min(3).max(4000), sourceUrl: publicUrl, observedAt: observedDate,
