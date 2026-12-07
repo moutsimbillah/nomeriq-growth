@@ -32,15 +32,10 @@ export async function POST(request: Request) {
     }
   }
 
-  // HTTP Basic client authentication takes precedence when present.
-  const basic = request.headers.get("authorization")?.match(/^Basic\s+(.+)$/i)?.[1];
-  if (basic) {
-    const decoded = Buffer.from(basic, "base64").toString("utf8");
-    const separator = decoded.indexOf(":");
-    if (separator > 0) {
-      params.client_id = params.client_id || decoded.slice(0, separator);
-      params.client_secret = params.client_secret || decoded.slice(separator + 1);
-    }
+  // Basic authentication is not a registered method: DCR selects none, while legacy
+  // confidential clients were registered as client_secret_post.
+  if (request.headers.has("authorization")) {
+    return jsonError("invalid_client", "This client must use its registered authentication method.", 401);
   }
 
   if (params.grant_type === "refresh_token") {
@@ -112,7 +107,7 @@ export async function OPTIONS() {
     headers: {
       "Access-Control-Allow-Origin": "*",
       "Access-Control-Allow-Methods": "POST, OPTIONS",
-      "Access-Control-Allow-Headers": "Content-Type, Authorization",
+      "Access-Control-Allow-Headers": "Content-Type",
     },
   });
 }

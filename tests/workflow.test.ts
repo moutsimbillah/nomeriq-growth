@@ -19,7 +19,7 @@ import {
   saveDraft,
   savePreparedFirstContactDraft,
 } from "@/lib/services/drafts";
-import { sendDraft } from "@/lib/services/email-sending";
+import { getSendReadiness, sendDraft } from "@/lib/services/email-sending";
 import {
   getConversation,
   getConversationForProspect,
@@ -496,9 +496,18 @@ describe("Nomeriq Growth end-to-end workflow", () => {
       authorize: true,
     });
     await startCampaign(campaign.id, state.userId);
-    await new Promise((resolve) => setTimeout(resolve, 5200));
-    const result = await processNextCampaignItem(campaign.id, state.userId);
-    expect(result.done).toBe(true);
+    let result = await processNextCampaignItem(campaign.id, state.userId);
+    // The account may still be inside its explicit minimum-send interval after earlier sandbox
+    // sends in this workflow. Honor the service's nextAllowedAt rather than guessing with a fixed sleep.
+    for (let retry = 0; retry < 2 && !result.done && result.nextAllowedAt; retry += 1) {
+      const nextAllowedMs = Date.parse(result.nextAllowedAt);
+      const waitMs = Number.isFinite(nextAllowedMs)
+        ? Math.max(0, nextAllowedMs - Date.now() + 25)
+        : 0;
+      if (waitMs > 0) await new Promise((resolve) => setTimeout(resolve, waitMs));
+      result = await processNextCampaignItem(campaign.id, state.userId);
+    }
+    expect(result.done, result.message).toBe(true);
     expect(result.progress?.sent).toBe(1);
 
     const campaigns = await listCampaigns();
@@ -512,9 +521,20 @@ describe("Nomeriq Growth end-to-end workflow", () => {
   });
 
   it("records a classified opt-out as a review flag without suppressing the contact", async () => {
-    await new Promise((resolve) => setTimeout(resolve, 5200));
+    // Wait on the send service's actual account cooldown rather than a fixed sleep: sandbox tests may
+    // have just sent another draft, and wall-clock timing can vary under the full suite.
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const readiness = await getSendReadiness(state.accountId);
+      if (readiness.ready) break;
+      await new Promise((resolve) => setTimeout(resolve, (readiness.retryAfterSeconds + 0.1) * 1000));
+    }
+    expect(await getSendReadiness(state.accountId)).toEqual({ ready: true });
     await approveDraft(state.gammaDraftId, state.userId);
-    await sendDraft({ draftId: state.gammaDraftId, actorUserId: state.userId });
+    const sent = await sendDraft({ draftId: state.gammaDraftId, actorUserId: state.userId });
+    if ("queued" in sent) {
+      throw new Error(`Expected sandbox send after cooldown check, but it was queued for ${sent.retryAfterSeconds}s.`);
+    }
+    expect(sent.status).toBe("sandbox");
     const conversation = await getConversationForProspect(state.gammaId);
     expect(conversation).not.toBeNull();
     await simulateInboundReply({

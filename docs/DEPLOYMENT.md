@@ -56,6 +56,7 @@ Set these environment variables in Production (and Preview if desired):
 | `DATABASE_URL` | Supabase PostgreSQL connection string |
 | `DATABASE_POOL_MAX` | `5` |
 | `SESSION_SECRET` | 48+ random bytes, base64 |
+| `TRUSTED_PROXY_IP_HEADER` | Required before enabling public OAuth DCR; exact header name of a platform-provided, proxy-sanitized single client IP, verified for the deployed hosting path. Do not use an arbitrary caller-forwarded header or an X-Forwarded-For chain. If unset/malformed, registration fails closed. |
 | `APP_ENCRYPTION_KEY` | Exactly 32 random bytes, base64 |
 | `CRON_SECRET` | Random secret used by the cron routes |
 | `EMAIL_DELIVERY_MODE` | Legacy fallback when no portal choice is stored; leave unset or set to `sandbox` for a safe first run |
@@ -71,6 +72,8 @@ Set these environment variables in Production (and Preview if desired):
 | `AUTO_MIGRATE` | `false` |
 
 Do **not** use the local PGlite database in production. Vercel's filesystem is not a durable database. Growth intentionally fails with an actionable message if production starts without `DATABASE_URL`.
+
+Before enabling hosted OAuth client registration, verify the deployed proxy's client-IP header behavior using the platform's trusted documentation and a controlled request. Set `TRUSTED_PROXY_IP_HEADER` only to a header the platform overwrites/sanitizes and supplies as one IP value. DCR deliberately rejects a missing or comma-separated value; it does not fall back to a shared `unknown` bucket or trust arbitrary forwarding chains. Rate budgets are database-backed and keyed by a domain-separated HMAC of the address; rotating `SESSION_SECRET` resets those budgets. The pending-client cap is serialized with the client insert in the database. These controls do not replace request-volume monitoring or platform-level abuse protection.
 
 Generate secrets:
 
@@ -558,3 +561,43 @@ The numbered checklist and migration-specific expected values that follow docume
 
 There is no migration-in-restart or new schema-write mechanism. A failure stops before the next
 step; retain additive schema and recipient holds, and use only an independently reviewed rollback.
+
+
+#### Prospect Identity Synchronization V2 — migrations 047–056 (prepared; external gates open)
+
+**This is a prepared procedure, not authorization to touch production.** The source remediation is
+complete and independently reviewed, but the release still needs the merged `master` to carry the
+exact reviewed commit, CI green on that same commit, the founder's live-change authorization for
+this release, and the independent review verdict as a GO — read back at execution time, not assumed
+from this document. The external gates that no file in this repository can close are listed under
+**Gates that are still open** below.
+
+**Release target.** The corrected candidate is the head commit of pull request **#30**
+(`feat/prospect-identity-sync-v2`). The previously recorded
+`96b48c40d5aac7e01395d16fb846ea6df366cde3` / tree `02e3041e8c5d2ec207472eeb69e5a545e09f96ff` is
+superseded and is **not** the release target. Because the reviewed deploy script resets the server
+checkout to `origin/master` and not a feature branch, that exact commit must reach `master` —
+through the reviewed pull request and its required CI — before this procedure can be run at all.
+The released commit carries its own identity when read back (`git show --stat <sha>` lists every
+file the release adds), so an operator must confirm the released commit is the reviewed one and stop
+if it is not. Any further change to the source tree, the deploy script, or the release target
+requires a fresh review and a new recorded identity here.
+
+**Gates that are still open.** Hosted connector acceptance: a human must drive the ChatGPT and
+claude.ai connector UI; the direct-MCP protocol evidence and server-side OAuth protocol evidence
+that exist are preserved but are not hosted-client acceptance. Hosting proxy header:
+`TRUSTED_PROXY_IP_HEADER` is set for this deployment only after the value is confirmed against the
+real proxy — for the Lightsail + Caddy path the proxy overwrites `X-Real-IP` with the direct client
+address and no CDN sits in front of Caddy, so `x-real-ip` is the value to use; confirm this again at
+execution time and re-check it if the hosting path changes.
+
+The candidate's migrations are append-only: `047`–`051` implement the identity change feed and guards; `052_oauth_grant_revocation.sql` adds OAuth grants/revocation state; `053_oauth_multiple_grants.sql` preserves simultaneous grants; `054_oauth_client_auth_methods.sql` persists supported OAuth client authentication methods; `055_oauth_registration_rate_limits.sql` adds the shared DCR rate-limit table/index; and `056_oauth_grant_binding_completion.sql` binds any token the previous revision wrote during the deploy window and only then enforces `grant_id NOT NULL`. Do not edit, reorder, delete, or manually reverse these migrations. Apply only the pending set proven by the fresh live ledger/schema comparison. Migration 055 is required before the new DCR route is enabled. If any unrelated migration is pending/missing, stop and obtain separate review.
+
+**Why 052 is nullable and 056 exists.** `052` deliberately does not enforce `grant_id NOT NULL`. Between the migration step and the restart that follows it the **previous** revision is still serving, and that revision writes `oauth_tokens`/`oauth_refresh_tokens` without `grant_id`; enforcing NOT NULL there would break every token exchange and refresh for the length of the window. `056` therefore runs **after** the new revision is on disk: it creates a legacy grant for any still-unbound row, binds it, and only then adds the constraints. It is additive and safe to re-run. Do not collapse `056` back into `052`, and do not enforce NOT NULL before the restart.
+
+1. **Read-only preflight.** Verify the live service's served commit/build identity, health and DB reachability; capture the ordered `_migrations` ledger, schema state for all migration-owned objects, and baseline counts/health indicators using approved read-only commands. Confirm this rollout target is the dedicated Growth production database, that no unexplained schema drift exists, and that the exact reviewed source tree and deployment script/checksum match this guide and the server's approved copy. Record timestamp and outputs without secrets. If the exact pre-release baseline cannot be established, stop.
+2. **Prepare and verify backup.** Run the reviewed out-of-checkout deployment script's `prepare` step as described above. Independently record the resulting dump path and verify it is nonempty, owned by `growth:growth`, mode `600`, one link, and `pg_restore --list` shows table data. Confirm the prepared checkout is clean and exact while the currently serving app remains healthy. Immediately before migration, take another fresh dump using the approved `dump` step and repeat all verification; record path, size, timestamp, and table-data count. If either backup is unusable or any concurrent-state check fails, stop before migration.
+3. **Migration.** Re-run the target guard with the loaded production environment and require the approved target result. Re-read the ordered migration ledger. Only if the ledger/schema comparison proves that the exact pending set is the applicable release migrations 047–055 (and no unrelated migration is missing), run the env-loaded migration command in “Applying migrations to production.” Never run from a bare shell. Read back the complete ledger and verify each applicable id exactly once, ordered, plus the 047–051 identity-feed/guard objects and behavior, the 052 OAuth grant/revocation schema (with `grant_id` still **nullable** at this point), the 053 simultaneous-grant indexes, the 054 persisted client-auth-method constraint/default, and the 055 `oauth_registration_rate_limits` table and window index. **Migration 056 is applied in step 4, after the new revision is on disk and before the restart** — never in this step. Prove migration 055 has been applied before enabling DCR; DCR otherwise fails closed at runtime. Verify the configured `TRUSTED_PROXY_IP_HEADER` is set by the hosting proxy to one sanitized client IP, not a caller-controlled forwarding chain. If any migration is already recorded, prove its effects rather than reapplying or recording it manually. Preserve all feed events and grant rows; no manual cleanup, checkpoint manipulation, or data deletion.
+4. **Build, then 056, then restart.** After step-3 migration parity, take and independently verify a fresh dump immediately before `build`; confirm the server checkout and reviewed deploy target match the exact full SHA and clean tree. Use only the approved deployment script's `build`; never run migration-in-restart. Once the build is on disk, re-run the same env-loaded, target-guarded migration command and require that the **only** newly applied id is `056_oauth_grant_binding_completion.sql` — that command applies every pending migration, so if it reports applying anything else, stop: an unreviewed migration would have been applied. Read back that 056 was applied once, that no `oauth_tokens`/`oauth_refresh_tokens` row has a NULL `grant_id`, and that both columns are now NOT NULL. Before `restart`, take and independently verify another fresh dump, re-confirm the exact served/on-disk release and migration ledger (047–056), and check for active research work; defer restart if it would interrupt active work. Use only the approved deployment script's `restart`, not another service mechanism. Stop on any build, migration, service, or readback failure; do not continue to the next step.
+5. **Post-deploy read-only checks.** Verify loopback and public health, exact served commit/build identity, database reachability, complete expected migration ledger, schema readbacks, and the before/after read-only baseline counts/health. Confirm MCP discovery/unauthenticated protection and OAuth metadata are served by the exact release, but do not issue production credentials or run production client acceptance. Do not run P4 fixture writes, identity mutations, email/send tests, or checkpoint updates. All client protocol/write-scope tests stay on the synthetic isolated stage. Record results and obtain independent final review; any mismatch is NO-GO.
+6. **Rollback boundary.** The reviewed deploy script only fetches/checks out `origin/master`; it has no arbitrary-revision rollback command. Before any live rollout, independently prepare and review the exact code-rollback path (normally a reviewed revert commit on the deployment branch) and confirm it is compatible with retained additive migrations 047–056. Following failure, do not improvise a checkout/reset or run an unreviewed revert; use only that previously reviewed rollback with its own fresh verified backup and charter gates. Retain migrations 047–056 and all sync events/grants; never attempt an ad hoc SQL “down” migration or drop the feed. If database recovery is required, stop and use only the separately authorized, rehearsed `restore-safe.sh` workflow with a verified dump and fresh review/authorization; never overwrite the live DB in place. Re-verify health, exact served code, ledger, and baseline after a reviewed rollback; if safe recovery cannot be proved, keep the system stopped/held and escalate under the restore procedure.

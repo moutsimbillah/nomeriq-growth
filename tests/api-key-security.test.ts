@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import crypto from "node:crypto";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { closeDb, getDb } from "@/lib/db/client";
 import { hashPassword } from "@/lib/auth/password";
@@ -167,13 +168,28 @@ describe("API key security", () => {
   it("throttles valid OAuth requests before operations, sharing the client window across rotation", async () => {
     process.env.API_KEY_RATE_LIMIT_PER_MIN = "3";
     const client = await registerOAuthClient({ redirectUris: ["https://example.invalid/callback"] });
-    const issue = async (clientId: string) => {
-      const code = await createAuthorizationCode({ clientId, redirectUri: "https://example.invalid/callback", scope: "research:read", userId: state.userId });
-      return exchangeAuthorizationCode({ code, clientId });
+    const issue = async (client: { clientId: string; clientSecret: string }) => {
+      const verifier = crypto.randomBytes(32).toString("base64url");
+      const codeChallenge = crypto.createHash("sha256").update(verifier).digest("base64url");
+      const code = await createAuthorizationCode({
+        clientId: client.clientId,
+        redirectUri: "https://example.invalid/callback",
+        scope: "research:read",
+        userId: state.userId,
+        codeChallenge,
+        codeChallengeMethod: "S256",
+      });
+      return exchangeAuthorizationCode({
+        code,
+        clientId: client.clientId,
+        clientSecret: client.clientSecret,
+        codeVerifier: verifier,
+        redirectUri: "https://example.invalid/callback",
+      });
     };
-    const first = await issue(client.clientId);
-    const second = await issue(client.clientId);
-    const rotated = await refreshAccessToken({ refreshToken: first.refreshToken, clientId: client.clientId });
+    const first = await issue(client);
+    const second = await issue(client);
+    const rotated = await refreshAccessToken({ refreshToken: first.refreshToken, clientId: client.clientId, clientSecret: client.clientSecret });
     const operation = vi.fn();
     const execute = async (token: string) => {
       const identity = await authenticateApiKey(bearerRequest(token));
@@ -186,7 +202,7 @@ describe("API key security", () => {
     await expect(execute(rotated.accessToken)).rejects.toMatchObject({ status: 429, code: "rate_limited" });
     expect(operation).toHaveBeenCalledTimes(3);
     const otherClient = await registerOAuthClient({ redirectUris: ["https://example.invalid/callback"] });
-    const other = await issue(otherClient.clientId);
+    const other = await issue(otherClient);
     expect((await execute(other.accessToken)).id).toBe(`oauth:${otherClient.clientId}`);
     const key = await createApiKey({ name: "separate static identity", assistant: "custom", userId: state.userId });
     expect((await authenticateApiKey(bearerRequest(key.key))).id).toBe(key.id);

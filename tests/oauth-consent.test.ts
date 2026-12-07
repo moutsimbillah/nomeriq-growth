@@ -2,14 +2,14 @@ import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
-const session = vi.hoisted(() => ({ user: null as { id: string; email: string; name: string; role: "founder" } | null }));
+const session = vi.hoisted(() => ({ user: null as { id: string; email: string; name: string; role: "founder" | "admin" } | null }));
 vi.mock("@/lib/auth/session", async (original) => ({
   ...(await original<typeof import("@/lib/auth/session")>()),
   getSessionUser: async () => session.user,
 }));
 
 import { GET, POST } from "@/app/api/oauth/authorize/route";
-import { DEFAULT_SCOPES } from "@/lib/agent/scopes";
+import { DEFAULT_OAUTH_SCOPES } from "@/lib/agent/scopes";
 import { hashPassword } from "@/lib/auth/password";
 import { closeDb, getDb } from "@/lib/db/client";
 import { exchangeAuthorizationCode, registerOAuthClient, verifyOAuthToken } from "@/lib/oauth/server";
@@ -18,7 +18,7 @@ import { ensureWorkspaceDefaults } from "@/lib/services/settings";
 const ORIGIN = "http://localhost:3100";
 const CALLBACK = "https://example.invalid/callback";
 const user = { id: crypto.randomUUID(), email: "consent@example.invalid", name: "Consent", role: "founder" as const };
-const state = { clientId: "" };
+const state = { clientId: "", clientSecret: "" };
 const verifier = crypto.randomUUID() + crypto.randomUUID();
 const challenge = crypto.createHash("sha256").update(verifier).digest("base64url");
 
@@ -30,6 +30,7 @@ beforeAll(async () => {
   session.user = user;
   const client = await registerOAuthClient({ clientName: "Email connector", redirectUris: [CALLBACK] });
   state.clientId = client.clientId;
+  state.clientSecret = client.clientSecret;
 });
 
 afterEach(() => {
@@ -41,6 +42,7 @@ afterAll(async () => {
   const db = await getDb();
   await db.query(`DELETE FROM oauth_tokens WHERE client_id = $1`, [state.clientId]);
   await db.query(`DELETE FROM oauth_refresh_tokens WHERE client_id = $1`, [state.clientId]);
+  await db.query(`DELETE FROM oauth_grants WHERE client_id = $1`, [state.clientId]);
   await db.query(`DELETE FROM oauth_codes WHERE client_id = $1`, [state.clientId]);
   await db.query(`DELETE FROM oauth_clients WHERE client_id = $1`, [state.clientId]);
   await db.query(`DELETE FROM users WHERE id = $1`, [user.id]);
@@ -86,11 +88,28 @@ async function grant(form: URLSearchParams) {
   expect(target.searchParams.get("state")).toBe("state&callback=preserved");
   expect(target.searchParams.get("iss")).toBe(ORIGIN);
   const code = target.searchParams.get("code")!;
-  const token = await exchangeAuthorizationCode({ code, clientId: state.clientId, codeVerifier: verifier, redirectUri: CALLBACK });
+  const token = await exchangeAuthorizationCode({
+    code, clientId: state.clientId, clientSecret: state.clientSecret, codeVerifier: verifier, redirectUri: CALLBACK,
+  });
   return (await verifyOAuthToken(token.accessToken))!.scopes;
 }
 
 describe("OAuth email consent", () => {
+  it("rejects missing, plain, or malformed PKCE challenges", async () => {
+    const base = new URL(authorizationUrl("research:read"));
+    for (const change of [
+      (url: URL) => { url.searchParams.delete("code_challenge"); },
+      (url: URL) => { url.searchParams.set("code_challenge_method", "plain"); },
+      (url: URL) => { url.searchParams.set("code_challenge", "too-short"); },
+    ]) {
+      const url = new URL(base);
+      change(url);
+      const response = await GET(new Request(url));
+      expect(response.status).toBe(400);
+      expect(await response.text()).toMatch(/S256/);
+    }
+  });
+
   it("login preserves the full request and grants no permissions", async () => {
     session.user = null;
     const response = await GET(new Request(authorizationUrl("conversations:read followups:write")));
@@ -102,11 +121,19 @@ describe("OAuth email consent", () => {
     expect(target.searchParams.has("code")).toBe(false);
   });
 
-  it("absent scope shows only the unchanged research defaults and approves only those", async () => {
+  it("absent scope shows only least-privilege OAuth read defaults and approves only those", async () => {
     const { html, form } = await consent();
     expect(html).not.toContain('name="approved_scope"');
-    expect(form.get("scope")).toBe(DEFAULT_SCOPES.join(" "));
-    expect(await grant(form)).toEqual([...DEFAULT_SCOPES]);
+    expect(form.get("scope")).toBe(DEFAULT_OAUTH_SCOPES.join(" "));
+    expect(await grant(form)).toEqual([...DEFAULT_OAUTH_SCOPES]);
+  });
+
+  it("names the registered redirect destination so a self-declared client name cannot mislead", async () => {
+    const { html } = await consent("research:read");
+    const host = new URL(CALLBACK).host;
+    expect(host).toBe("example.invalid");
+    expect(html).toContain(host);
+    expect(html).toMatch(/registered by the connector/);
   });
 
   it("GET displays requested email powers accurately and unchecked, without issuing a code", async () => {
@@ -135,6 +162,19 @@ describe("OAuth email consent", () => {
     const { form } = await consent(scopes.join(" "));
     for (const scope of scopes) form.append("approved_scope", scope);
     expect(await grant(form)).toEqual(scopes);
+  });
+
+  it("requires founder role for both displaying and submitting consent", async () => {
+    session.user = { ...user, role: "admin" };
+    const getResponse = await GET(new Request(authorizationUrl("research:read")));
+    expect(getResponse.status).toBe(403);
+    expect(await getResponse.text()).toContain("Only the founder can approve OAuth access.");
+
+    session.user = user;
+    const { form } = await consent("research:read");
+    session.user = { ...user, role: "admin" };
+    const postResponse = await submit(form);
+    expect(postResponse.status).toBe(403);
   });
 
   it("rejects unsupported/wildcard authorization requests instead of defaulting them", async () => {

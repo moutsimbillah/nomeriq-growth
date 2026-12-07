@@ -95,8 +95,12 @@ describe("automatic follow-ups", () => {
     await db.query(`UPDATE workspace_settings SET follow_up_auto_enabled = true, follow_up_daily_limit = 3 WHERE id = 'default'`);
     const created = await prepareFollowUpDrafts({ userId });
     expect(created).toHaveLength(3);
-    // lead 1 has the most recent send, so it is first; the fourth lead gets nothing
-    expect(await followUps()).toEqual([leads[0], leads[1], leads[2]]);
+    // The service returns candidates in recency order. Persisted created_at can tie at database
+    // timestamp precision, so do not infer insertion order from an unstable timestamp-only sort.
+    expect(created.map((draft) => draft.prospectId)).toEqual([leads[0], leads[1], leads[2]]);
+    // The persisted set must equal the returned set. `created_at` can tie at database timestamp
+    // precision, so compare as sets rather than inferring insertion order from the timestamp sort.
+    expect([...(await followUps())].sort()).toEqual([...created.map((draft) => draft.prospectId)].sort());
     const leftOver = await db.query<{ n: number }>(
       `SELECT count(*)::int AS n FROM drafts WHERE kind = 'follow_up' AND prospect_id = $1`,
       [leads[3]],

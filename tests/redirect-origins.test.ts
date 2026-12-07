@@ -140,7 +140,7 @@ describe("every redirect we own points at the public origin", () => {
       client_id: state.clientId,
       redirect_uri: state.redirectUri,
       state: "xyz",
-      code_challenge: "abcdefghijklmnopqrstuvwxyz0123456789abcdefghij",
+      code_challenge: "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG",
       code_challenge_method: "S256",
       scope: "research:read",
     });
@@ -186,6 +186,8 @@ describe("the discovery documents advertise the public origin", () => {
     expect(document.issuer).toBe(PUBLIC_ORIGIN);
     expect(document.authorization_endpoint).toBe(`${PUBLIC_ORIGIN}/api/oauth/authorize`);
     expect(document.token_endpoint).toBe(`${PUBLIC_ORIGIN}/api/oauth/token`);
+    expect(document.revocation_endpoint).toBe(`${PUBLIC_ORIGIN}/api/oauth/revoke`);
     expect(document.registration_endpoint).toBe(`${PUBLIC_ORIGIN}/api/oauth/register`);
+    expect(document.code_challenge_methods_supported).toEqual(["S256"]);
   });
 });

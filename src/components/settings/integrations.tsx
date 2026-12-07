@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
   Bot,
@@ -69,6 +69,30 @@ type ApiKeyRow = {
   revokedAt: string | null;
 };
 
+type OAuthClientRow = {
+  client_id: string;
+  client_name: string;
+  redirect_uris: string[];
+  created_at: string;
+  last_used_at: string | null;
+  revoked_at: string | null;
+  active_grant_count: number;
+};
+
+type OAuthGrantRow = {
+  id: string;
+  client_id: string;
+  client_name: string;
+  scopes: string[];
+  created_at: string;
+  last_used_at: string | null;
+  revoked_at: string | null;
+  active_access_tokens: number;
+  active_refresh_tokens: number;
+};
+
+type OAuthLifecycle = { clients: OAuthClientRow[]; grants: OAuthGrantRow[] };
+
 export function IntegrationsManager({
   keys,
   appUrl,
@@ -88,6 +112,47 @@ export function IntegrationsManager({
   const [pending, setPending] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [createdKey, setCreatedKey] = useState<string | null>(null);
+  const [oauthLifecycle, setOauthLifecycle] = useState<OAuthLifecycle | null>(null);
+  const [oauthLoading, setOauthLoading] = useState(true);
+  const [oauthError, setOauthError] = useState<string | null>(null);
+
+  async function loadOAuthLifecycle() {
+    setOauthLoading(true);
+    try {
+      const response = await fetch("/api/oauth/clients", { cache: "no-store" });
+      const payload = await response.json().catch(() => null);
+      if (!response.ok || !payload?.ok) {
+        throw new Error(payload?.error || `Request failed (${response.status})`);
+      }
+      setOauthLifecycle(payload.data as OAuthLifecycle);
+      setOauthError(null);
+    } catch (caught) {
+      setOauthError(caught instanceof Error ? caught.message : "Could not load OAuth grants.");
+    } finally {
+      setOauthLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    void loadOAuthLifecycle();
+  }, []);
+
+  async function revokeOAuth(body: { client_id?: string; grant_id?: string }, label: string) {
+    if (!window.confirm(`Revoke ${label}? Any tokens issued through it will stop working immediately.`)) return;
+    const key = body.client_id ? `oauth-client-${body.client_id}` : `oauth-grant-${body.grant_id}`;
+    setPending(key);
+    setOauthError(null);
+    try {
+      await apiRequest("/api/oauth/clients", { method: "DELETE", body });
+      await loadOAuthLifecycle();
+      router.refresh();
+    } catch (caught) {
+      setOauthError(caught instanceof Error ? caught.message : "Could not revoke OAuth access.");
+    } finally {
+      setPending(null);
+    }
+  }
+
   const emailNeedsContext = scopes.some(scope => scope === "followups:read" || scope === "followups:write")
     && !scopes.includes("conversations:read");
 
@@ -162,6 +227,73 @@ export function IntegrationsManager({
 
   return (
     <div className="space-y-5">
+      <div className="rounded-xl border border-line bg-white/50 p-4">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <div className="flex items-center gap-2 text-12 font-bold text-ink">
+              <ShieldCheck size={13} /> OAuth connector access
+            </div>
+            <p className="mt-1 text-12 leading-5 text-muted">
+              Review registered clients and approved grants. Revoking a grant invalidates all its access and refresh tokens; revoking a client also blocks new authorization codes.
+            </p>
+          </div>
+          <button type="button" className="btn-ghost btn-xs" onClick={() => void loadOAuthLifecycle()} disabled={oauthLoading}>
+            {oauthLoading ? <LoaderCircle size={11} className="spin" /> : <ShieldCheck size={11} />} Refresh
+          </button>
+        </div>
+        <InlineError>{oauthError}</InlineError>
+        {oauthLoading && !oauthLifecycle && <p className="mt-3 text-12 text-muted">Loading OAuth registrations…</p>}
+        {!oauthLoading && !oauthError && oauthLifecycle?.clients.length === 0 && (
+          <p className="mt-3 text-12 text-muted">No OAuth clients are registered.</p>
+        )}
+        {oauthLifecycle?.clients.map((client) => (
+          <div key={client.client_id} className="mt-3 rounded-lg border border-line bg-white px-3 py-3">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div>
+                <div className="text-12 font-semibold text-ink">{client.client_name || "Unnamed connector"}</div>
+                <div className="mt-1 text-12 text-muted">
+                  Registered {formatDate(client.created_at, undefined, timezone)} · {client.active_grant_count} active grant{client.active_grant_count === 1 ? "" : "s"}
+                  {client.last_used_at ? ` · Last used ${formatDate(client.last_used_at, undefined, timezone)}` : " · Never used"}
+                </div>
+                <div className="mt-1 break-all text-12 text-muted">Redirects: {client.redirect_uris.join(", ") || "none"}</div>
+              </div>
+              {client.revoked_at ? (
+                <span className="rounded-full bg-rust/10 px-2 py-1 text-12 font-semibold text-rust">Client revoked</span>
+              ) : (
+                <button
+                  type="button"
+                  className="btn-ghost btn-xs text-rust"
+                  disabled={pending === `oauth-client-${client.client_id}`}
+                  onClick={() => void revokeOAuth({ client_id: client.client_id }, `connector ${client.client_name || client.client_id}`)}
+                >
+                  {pending === `oauth-client-${client.client_id}` ? <LoaderCircle size={11} className="spin" /> : <Trash2 size={11} />} Revoke client
+                </button>
+              )}
+            </div>
+            {oauthLifecycle.grants.filter((grant) => grant.client_id === client.client_id).map((grant) => (
+              <div key={grant.id} className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-paper px-2.5 py-2">
+                <div>
+                  <div className="text-12 font-semibold text-ink">{grant.revoked_at ? "Revoked grant" : "Active grant"} · {grant.scopes.join(" ") || "no scopes"}</div>
+                  <div className="text-12 text-muted">
+                    Approved {formatDate(grant.created_at, undefined, timezone)} · {grant.active_access_tokens} access / {grant.active_refresh_tokens} refresh tokens active
+                  </div>
+                </div>
+                {!grant.revoked_at && (
+                  <button
+                    type="button"
+                    className="btn-ghost btn-xs text-rust"
+                    disabled={pending === `oauth-grant-${grant.id}` || !!client.revoked_at}
+                    onClick={() => void revokeOAuth({ grant_id: grant.id }, `grant for ${client.client_name || client.client_id}`)}
+                  >
+                    {pending === `oauth-grant-${grant.id}` ? <LoaderCircle size={11} className="spin" /> : <Trash2 size={11} />} Revoke grant
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+        ))}
+      </div>
+
       <div>
         <div className="rounded-xl border border-line bg-white/50 p-4">
           <div className="flex items-center gap-2 text-12 font-bold uppercase tracking-[0.12em] text-faint">

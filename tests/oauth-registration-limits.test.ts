@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import crypto from "node:crypto";
 import fs from "node:fs/promises";
+import path from "node:path";
 
 import { POST as registerRoute } from "@/app/api/oauth/register/route";
 import {
@@ -13,6 +14,7 @@ import {
   OAUTH_PENDING_CLIENT_LIMIT,
   assertClientCapacity,
   countPendingClients,
+  registerOAuthClient,
 } from "@/lib/oauth/server";
 import { ensureWorkspaceDefaults } from "@/lib/services/settings";
 
@@ -34,11 +36,14 @@ function registrationRequest(ip: string, name = "Test connector"): Request {
 
 beforeAll(async () => {
   await ensureWorkspaceDefaults();
+  process.env.TRUSTED_PROXY_IP_HEADER = "x-forwarded-for";
+  await resetOAuthRegistrationLimits();
   await clearClients();
 });
 
 afterAll(async () => {
   await clearClients();
+  await resetOAuthRegistrationLimits();
   await closeDb();
   const dir = process.env.PGLITE_DIR;
   if (dir && dir.startsWith(".data/test-vitest-")) {
@@ -47,37 +52,59 @@ afterAll(async () => {
 });
 
 describe("connector registration rate limit", () => {
-  it("allows the hourly budget and refuses the next one", () => {
-    resetOAuthRegistrationLimits();
+  it("keeps the runtime ceiling and the persisted CHECK from drifting apart", async () => {
+    const sql = await fs.readFile(
+      path.join(process.cwd(), "src/db/migrations/055_oauth_registration_rate_limits.sql"),
+      "utf8",
+    );
+    const bound = /attempt_count BETWEEN 1 AND (\d+)/.exec(sql);
+    expect(bound?.[1]).toBe(String(OAUTH_REGISTRATIONS_PER_HOUR));
+  });
+
+  it("allows the hourly budget and refuses the next one using shared database state", async () => {
+    await resetOAuthRegistrationLimits();
     const ip = "203.0.113.10";
 
     for (let i = 0; i < OAUTH_REGISTRATIONS_PER_HOUR; i += 1) {
-      expect(() => checkOAuthRegistrationRateLimit(ip)).not.toThrow();
+      await expect(checkOAuthRegistrationRateLimit(ip)).resolves.toBeUndefined();
     }
-
-    expect(() => checkOAuthRegistrationRateLimit(ip)).toThrow(/too many connector registrations/i);
-    try {
-      checkOAuthRegistrationRateLimit(ip);
-    } catch (error) {
-      expect((error as { code?: string; status?: number }).code).toBe("rate_limited");
-      expect((error as { status?: number }).status).toBe(429);
-    }
+    await expect(checkOAuthRegistrationRateLimit(ip)).rejects.toMatchObject({
+      code: "rate_limited",
+      status: 429,
+    });
   });
 
-  it("gives each address its own window", () => {
-    resetOAuthRegistrationLimits();
+  it("serializes concurrent attempts and gives each address its own window", async () => {
+    await resetOAuthRegistrationLimits();
+    const attempts = await Promise.allSettled(
+      Array.from({ length: OAUTH_REGISTRATIONS_PER_HOUR + 3 }, () =>
+        checkOAuthRegistrationRateLimit("198.51.100.7"),
+      ),
+    );
+    expect(attempts.filter((attempt) => attempt.status === "fulfilled")).toHaveLength(OAUTH_REGISTRATIONS_PER_HOUR);
+    expect(attempts.filter((attempt) => attempt.status === "rejected")).toHaveLength(3);
+    await expect(checkOAuthRegistrationRateLimit("198.51.100.8")).resolves.toBeUndefined();
+  });
 
-    for (let i = 0; i < OAUTH_REGISTRATIONS_PER_HOUR; i += 1) {
-      checkOAuthRegistrationRateLimit("198.51.100.7");
+  it("fails closed when trusted proxy information is unavailable", async () => {
+    const prior = process.env.TRUSTED_PROXY_IP_HEADER;
+    try {
+      delete process.env.TRUSTED_PROXY_IP_HEADER;
+      const missing = await registerRoute(registrationRequest("192.0.2.66"));
+      expect(missing.status).toBe(503);
+      expect(((await missing.json()) as { code?: string }).code).toBe("trusted_proxy_not_configured");
+      process.env.TRUSTED_PROXY_IP_HEADER = "x-forwarded-for";
+      const chain = await registerRoute(registrationRequest("192.0.2.66, 198.51.100.2"));
+      expect(chain.status).toBe(503);
+      expect(((await chain.json()) as { code?: string }).code).toBe("trusted_proxy_address_unavailable");
+    } finally {
+      if (prior === undefined) delete process.env.TRUSTED_PROXY_IP_HEADER;
+      else process.env.TRUSTED_PROXY_IP_HEADER = prior;
     }
-
-    expect(() => checkOAuthRegistrationRateLimit("198.51.100.7")).toThrow();
-    // A different address has not spent anything.
-    expect(() => checkOAuthRegistrationRateLimit("198.51.100.8")).not.toThrow();
   });
 
   it("is refused through the real route, not just the helper", async () => {
-    resetOAuthRegistrationLimits();
+    await resetOAuthRegistrationLimits();
     await clearClients();
     const ip = "192.0.2.55";
 
@@ -137,7 +164,7 @@ describe("unapproved client cap", () => {
     });
 
     // The route refuses too, so the cap is not merely advisory.
-    resetOAuthRegistrationLimits();
+    await resetOAuthRegistrationLimits();
     const refused = await registerRoute(registrationRequest("192.0.2.99", "One too many"));
     expect(refused.status).toBe(429);
     expect(((await refused.json()) as { code?: string }).code).toBe("client_capacity_reached");
@@ -148,5 +175,40 @@ describe("unapproved client cap", () => {
     );
     expect(await countPendingClients()).toBe(OAUTH_PENDING_CLIENT_LIMIT - 1);
     await expect(assertClientCapacity()).resolves.toBeUndefined();
+  });
+
+  it("serializes the capacity decision behind a table lock before counting", async () => {
+    // PGlite funnels every query and transaction through one semaphore, so a Promise.allSettled
+    // race below cannot prove mutual exclusion. Pin the mechanism itself: the count and the insert
+    // must sit behind the documented table lock, or a second app instance could interleave.
+    const source = await fs.readFile(
+      path.join(process.cwd(), "src/lib/oauth/server.ts"),
+      "utf8",
+    );
+    const lockIndex = source.indexOf("LOCK TABLE oauth_clients IN SHARE ROW EXCLUSIVE MODE");
+    const countIndex = source.indexOf("SELECT count(*)::int AS n FROM oauth_clients", lockIndex);
+    const insertIndex = source.indexOf("INSERT INTO oauth_clients", countIndex);
+    expect(lockIndex).toBeGreaterThan(-1);
+    expect(countIndex).toBeGreaterThan(lockIndex);
+    expect(insertIndex).toBeGreaterThan(countIndex);
+  });
+
+  it("serializes concurrent inserts at the pending-client ceiling", async () => {
+    await clearClients();
+    const db = await getDb();
+    for (let i = 0; i < OAUTH_PENDING_CLIENT_LIMIT - 1; i += 1) {
+      await db.query(
+        `INSERT INTO oauth_clients (id, client_id, client_secret, client_name, redirect_uris)
+         VALUES ($1, $2, 'x', $3, '[]'::jsonb)`,
+        [crypto.randomUUID(), `nq_concurrent_${i}`, `concurrent ${i}`],
+      );
+    }
+    const registrations = await Promise.allSettled([
+      registerOAuthClient({ redirectUris: ["https://example.invalid/one"], tokenEndpointAuthMethod: "none" }),
+      registerOAuthClient({ redirectUris: ["https://example.invalid/two"], tokenEndpointAuthMethod: "none" }),
+    ]);
+    expect(registrations.filter((result) => result.status === "fulfilled")).toHaveLength(1);
+    expect(registrations.filter((result) => result.status === "rejected")).toHaveLength(1);
+    expect(await countPendingClients()).toBe(OAUTH_PENDING_CLIENT_LIMIT);
   });
 });
