@@ -563,33 +563,45 @@ There is no migration-in-restart or new schema-write mechanism. A failure stops 
 step; retain additive schema and recipient holds, and use only an independently reviewed rollback.
 
 
-#### Prospect Identity Synchronization V2 — migrations 047–056 (prepared; external gates open)
+#### Prospect Identity Synchronization V2 — migrations 047–056 (**RELEASED 2026-12-07**)
 
-**This is a prepared procedure, not authorization to touch production.** The source remediation is
-complete and independently reviewed, but the release still needs the merged `master` to carry the
-exact reviewed commit, CI green on that same commit, the founder's live-change authorization for
-this release, and the independent review verdict as a GO — read back at execution time, not assumed
-from this document. The external gates that no file in this repository can close are listed under
-**Gates that are still open** below.
+**Status: RELEASED.** This procedure has been executed. The steps below are retained as the
+record of what ran and as the template for any future release of this schema; they are no longer a
+pending checklist.
 
-**Release target.** The corrected candidate is the head commit of pull request **#30**
-(`feat/prospect-identity-sync-v2`). The previously recorded
+**Release identity.** `master` = `93841fdf254fc92a222439c26b2be0bae20dab83`, the merge of pull
+request **#30** (`feat/prospect-identity-sync-v2`). The merge commit is **tree-identical** to the
+reviewed candidate `8d93511e9eb93bdb45b6c29e39240e874e44c787` (tree
+`e78975abc34592eb6c9d4114d36ad6f43ccdc597`), so the deployed code is exactly the code that was
+reviewed, tested and CI-validated. The superseded target
 `96b48c40d5aac7e01395d16fb846ea6df366cde3` / tree `02e3041e8c5d2ec207472eeb69e5a545e09f96ff` is
-superseded and is **not** the release target. Because the reviewed deploy script resets the server
-checkout to `origin/master` and not a feature branch, that exact commit must reach `master` —
-through the reviewed pull request and its required CI — before this procedure can be run at all.
-The released commit carries its own identity when read back (`git show --stat <sha>` lists every
-file the release adds), so an operator must confirm the released commit is the reviewed one and stop
-if it is not. Any further change to the source tree, the deploy script, or the release target
-requires a fresh review and a new recorded identity here.
+recorded here only for history.
 
-**Gates that are still open.** Hosted connector acceptance: a human must drive the ChatGPT and
-claude.ai connector UI; the direct-MCP protocol evidence and server-side OAuth protocol evidence
-that exist are preserved but are not hosted-client acceptance. Hosting proxy header:
-`TRUSTED_PROXY_IP_HEADER` is set for this deployment only after the value is confirmed against the
-real proxy — for the Lightsail + Caddy path the proxy overwrites `X-Real-IP` with the direct client
-address and no CDN sits in front of Caddy, so `x-real-ip` is the value to use; confirm this again at
-execution time and re-check it if the hosting path changes.
+**Verification at release (2026-12-07).** CI green on the exact candidate (run `47729244472`) and on
+merged `master` (run `47731496439`). Local: `npm test` 221 files / 2,140 tests passed, 8 skipped,
+exit 0; typecheck and production build pass. Production served identity `93841fd`, database
+reachable; `growth.service` active with zero restarts and no error-level journal lines; ledger 56.
+Data preserved exactly (prospects 718, drafts 529, messages 643, 6 active API keys, 41 access and 41
+refresh OAuth tokens, **0 unbound**). The two pre-existing hosted integrations (`Claude`, `ChatGPT`)
+kept their `client_secret_post` method, their grants and their live refresh tokens. Backups were
+verified restorable twice in throwaway PostgreSQL clusters with zero warnings, including the
+post-release dump, which already contains ledger 56 and every migration-owned object. All ten
+verification probe clients were revoked (never deleted); zero pending clients remain.
+
+**Hosted connector acceptance — COMPLETE for ChatGPT; Claude NOT RUN.** A founder-driven ChatGPT
+session against `https://growth.nomeriq.info/api/mcp` passed all seven functional checks: production
+instructions retrieved; tool inventory inspected; `list_prospect_identities` present; full export
+returned 718 identities across two pages (500 + 218); 718 unique record identities and canonical
+business identities with zero duplicates; incremental synchronization returned zero changes with
+`has_more=false`; and no authentication, schema or compatibility errors were observed. No write tool
+was invoked. **OAuth refresh and revocation were NOT exercised through the hosted ChatGPT client.**
+**Claude hosted acceptance remains NOT RUN** — no Claude subscription is available. Those two
+limitations are real and are not inferred away: the live `list_prospect_identities` protocol, the
+OAuth server endpoints, and the existing Bearer integrations were each verified independently of the
+hosted clients, and those independent results are recorded with the release. Hosting proxy header:
+`TRUSTED_PROXY_IP_HEADER=x-real-ip` was confirmed against the running Caddyfile (`header_up X-Real-IP
+{remote_host}`, Caddy overwrites the value, no CDN in front) and dynamic client registration returned
+`201` after it was set. Re-check the proxy behaviour if the hosting path changes.
 
 The candidate's migrations are append-only: `047`–`051` implement the identity change feed and guards; `052_oauth_grant_revocation.sql` adds OAuth grants/revocation state; `053_oauth_multiple_grants.sql` preserves simultaneous grants; `054_oauth_client_auth_methods.sql` persists supported OAuth client authentication methods; `055_oauth_registration_rate_limits.sql` adds the shared DCR rate-limit table/index; and `056_oauth_grant_binding_completion.sql` binds any token the previous revision wrote during the deploy window and only then enforces `grant_id NOT NULL`. Do not edit, reorder, delete, or manually reverse these migrations. Apply only the pending set proven by the fresh live ledger/schema comparison. Migration 055 is required before the new DCR route is enabled. If any unrelated migration is pending/missing, stop and obtain separate review.
 
