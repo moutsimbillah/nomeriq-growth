@@ -20,9 +20,8 @@ import { ASSISTANT_SKILL } from "@/lib/agent/instructions";
  *
  *  - A lead nobody has assessed must not read as a lead proven to lack a
  *    platform. "Unknown" and "we did not check" are not the same as "Low".
- *  - A Category B lead is a research record that is never emailed. If a draft is
- *    ever produced for one, the context has to say so rather than describing it
- *    as an ordinary prospect.
+ *  - A signal seller without a published email is disqualified. The context
+ *    must preserve that status rather than describing it as an ordinary lead.
  *
  * The tests drive the real builder and the real assessment writer, so they fail
  * if the wording or the wiring is changed back.
@@ -43,7 +42,7 @@ beforeAll(async () => {
       [id, name, key, `https://${key}.example.test`, `${key}.example.test`],
     );
   }
-  // Category B: eligible as a research record, no email, an official Telegram route.
+  // Disqualified signal seller: no published email, but an official Telegram route.
   await db.query(
     `INSERT INTO prospect_contact_route_observations
        (id, prospect_id, platform, route_kind, handle, official_status, checked_at, source_url, provenance_key)
@@ -92,12 +91,12 @@ describe("an unassessed lead", () => {
   });
 });
 
-describe("a Category B lead", () => {
-  it("tells the model it is a research record that is never emailed", async () => {
+describe("a signal seller without a published email", () => {
+  it("tells the model the prospect is disqualified", async () => {
     const context = await buildLeadContext(categoryB);
     expect(context.present.assessment).toBe(true);
-    expect(context.text).toContain("Category B");
-    expect(context.text).toContain("never emailed, saved as a research record");
+    expect(context.text).toContain("Disqualified");
+    expect(context.text).toContain("A publicly published business contact email is missing or unverified.");
   });
 });
 

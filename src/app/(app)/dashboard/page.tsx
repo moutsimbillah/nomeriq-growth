@@ -128,7 +128,7 @@ export default async function DashboardPage() {
         <Metric
           label="Qualified targets"
           value={metrics.qualifiedTargets}
-          hint={`${metrics.verified} verified records stored · ${metrics.verifiedWithEmail} with an email`}
+          hint={`${metrics.verified} records carry a verified label · qualification requires both evidence checks`}
           accent="lime"
           icon={<UsersRound size={12} />}
         />

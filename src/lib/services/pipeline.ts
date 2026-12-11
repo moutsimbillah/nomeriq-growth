@@ -5,6 +5,7 @@ import { CATEGORIES, type AgentTag, type Category, type ChannelTag } from "@/lib
 import { getWorkspaceSettings } from "./settings";
 import type { FounderStage } from "./stage";
 import { mailHistorySQL, realMailSQL, suppressionProjectionSQL } from "./folders";
+import { qualifiedTargetPredicateSql } from "@/lib/leads/qualified-target";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
@@ -146,7 +147,7 @@ function addDays(value: string, days: number): Date {
 export async function getPipelineCards(filters: Omit<PipelineFilters, "limits"> = {}): Promise<PipelineCard[]> {
   const settings = await getWorkspaceSettings();
   const db = await getDb();
-  const conditions = [`(p.qualification_status = 'verified'
+  const conditions = [`(${qualifiedTargetPredicateSql("p")}
     OR EXISTS (SELECT 1 FROM conversations ic WHERE ic.prospect_id = p.id)
     OR EXISTS (SELECT 1 FROM messages im WHERE im.prospect_id = p.id)
     OR EXISTS (SELECT 1 FROM drafts sd WHERE sd.prospect_id = p.id AND sd.status = 'sent'))`,

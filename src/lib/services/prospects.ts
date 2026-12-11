@@ -34,7 +34,7 @@ import { leadModelConditions, leadPriorityOrderSql } from "@/lib/leads/query";
 import type { LeadFilters } from "@/lib/leads/leadFilters";
 import { leadIntakeSchema, type LeadIntake } from "@/lib/leads/intake";
 import type { LeadModel } from "@/lib/leads/model";
-import { isQualifiedTargetModel } from "@/lib/leads/qualified-target";
+import { isQualifiedTargetModel, qualifiedTargetPredicateSql } from "@/lib/leads/qualified-target";
 import { getLeadModel, saveLeadAssessment, saveAudienceObservation, saveContactRoute } from "./lead-model";
 import { businessDomain, sharedProfileKey, socialKeys as identitySocialKeys, type SocialIdentity } from "@/lib/leads/identity";
 import { refreshResearchJobStatus } from "./research";
@@ -79,6 +79,8 @@ export async function checkDuplicate(input: {
   youtubeUrl?: string | null;
   xUrl?: string | null;
   telegramUrl?: string | null;
+  linkedinUrl?: string | null;
+  otherSocials?: { label: string; url: string }[];
   socialAccounts?: SocialIdentity[];
 }, client?: DbClient, options: DuplicateCheckOptions = {}): Promise<DuplicateMatch[]> {
   const db = client ?? await getDb();
@@ -95,11 +97,15 @@ export async function checkDuplicate(input: {
     .filter(Boolean);
 
   const accounts = identitySocialKeys(input);
-  const profiles = [...new Set([input.websiteUrl,input.instagramUrl,input.youtubeUrl,input.telegramUrl,input.xUrl,...(input.socialAccounts??[]).map(a=>a.url)].map(sharedProfileKey).filter((v):v is string=>Boolean(v)))];
+  const profiles = [...new Set([input.websiteUrl,input.instagramUrl,input.youtubeUrl,input.telegramUrl,input.xUrl,input.linkedinUrl,...(input.otherSocials??[]).map(s=>s.url),...(input.socialAccounts??[]).map(a=>a.url)].map(sharedProfileKey).filter((v):v is string=>Boolean(v)))];
   // The exact same resolver runs in the DB write guards. One round trip,
   // no AI/network lookup, and no per-key LIMIT that could hide conflicting owners.
   const rows = await db.query<any>(`${PROSPECT_SELECT.replace("SELECT p.*,", "SELECT p.*, identity_match.reasons AS identity_reasons,")}
-    JOIN growth_find_identity_matches($1::text[],$2::text[],$3::text[],$4::text[],$5::text[],$6::text[],$7::text[],$8::text[],$9::uuid) identity_match
+    JOIN (SELECT * FROM growth_find_identity_matches($1::text[],$2::text[],$3::text[],$4::text[],$5::text[],$6::text[],$7::text[],$8::text[],$9::uuid)
+      UNION ALL SELECT p.id, ARRAY['official shared-host profile']::text[] FROM prospects p
+      WHERE lower(regexp_replace(regexp_replace(split_part(p.linkedin_url,'?',1),'^https?://(www\\.)?','','i'),'/$',''))=ANY($8::text[])
+        OR EXISTS (SELECT 1 FROM jsonb_array_elements(coalesce(p.other_socials,'[]'::jsonb)) AS os(item)
+          WHERE lower(regexp_replace(regexp_replace(split_part(os.item->>'url','?',1),'^https?://(www\\.)?','','i'),'/$',''))=ANY($8::text[]))) identity_match
       ON identity_match.prospect_id=p.id
     ORDER BY p.created_at, p.id`,
     [domainKeys,allEmails,aliasKeys,accounts.instagram,accounts.youtube,accounts.x,accounts.telegram,profiles,options.ignoreTarget ?? null]);
@@ -186,9 +192,7 @@ export async function saveProspect(
     throw new AppError("A genuine business name is required.");
   }
   const intake = leadIntakeSchema.parse({leadAssessment:input.leadAssessment,audiences:input.audiences,contactRoutes:input.contactRoutes});
-  if (!Array.isArray(input.categories) || !input.categories.length && !intake.leadAssessment) {
-    throw new AppError("Select at least one verified trading category.");
-  }
+  if (!Array.isArray(input.categories)) throw new AppError("Trading-market classification must be a list or Unknown.");
   const allowedCategories = new Set([
     "forex",
     "metals",
@@ -226,6 +230,8 @@ export async function saveProspect(
     youtubeUrl: input.youtubeUrl,
     xUrl: input.xUrl,
     telegramUrl: input.telegramUrl,
+    linkedinUrl: input.linkedinUrl,
+    otherSocials: input.otherSocials,
     socialAccounts,
   });
   if (duplicate.length) {
@@ -259,7 +265,7 @@ export async function saveProspect(
     await db.transaction(async (tx) => {
       // Serialize identity writers and recheck through THIS tx, including archived/excluded leads.
       await tx.query("LOCK TABLE prospects IN SHARE ROW EXCLUSIVE MODE");
-      const raced = await checkDuplicate({ businessName, websiteUrl, emails: email ? [email] : [], aliases: input.aliases, instagramUrl: input.instagramUrl, youtubeUrl: input.youtubeUrl, xUrl: input.xUrl, telegramUrl: input.telegramUrl, socialAccounts }, tx);
+      const raced = await checkDuplicate({ businessName, websiteUrl, emails: email ? [email] : [], aliases: input.aliases, instagramUrl: input.instagramUrl, youtubeUrl: input.youtubeUrl, xUrl: input.xUrl, telegramUrl: input.telegramUrl, linkedinUrl: input.linkedinUrl, otherSocials: input.otherSocials, socialAccounts }, tx);
       if (raced.length) throw new ConcurrentProspectDuplicate();
       await tx.query(
         `INSERT INTO prospects (
@@ -439,6 +445,8 @@ export async function saveProspect(
         youtubeUrl: input.youtubeUrl,
         xUrl: input.xUrl,
         telegramUrl: input.telegramUrl,
+        linkedinUrl: input.linkedinUrl,
+        otherSocials: input.otherSocials,
         socialAccounts,
       });
       if (afterRace.length) {
@@ -608,8 +616,9 @@ export async function getProspectOriginFacets(
     conditions.push(`p.status = $${params.length}`);
   }
   if (filters.qualification) {
-    params.push(filters.qualification);
-    conditions.push(`p.qualification_status = $${params.length}`);
+    if (filters.qualification === "qualified") conditions.push(qualifiedTargetPredicateSql("p"));
+    else if (filters.qualification === "historical") conditions.push(`p.qualification_status='verified' AND NOT ${qualifiedTargetPredicateSql("p")}`);
+    else { params.push(filters.qualification); conditions.push(`p.qualification_status = $${params.length}`); }
   }
   if (filters.category) {
     params.push(JSON.stringify([filters.category]));
@@ -777,8 +786,9 @@ function prospectWhere(filters: ProspectFilters): {
     conditions.push(`p.status = $${params.length}`);
   }
   if (filters.qualification) {
-    params.push(filters.qualification);
-    conditions.push(`p.qualification_status = $${params.length}`);
+    if (filters.qualification === "qualified") conditions.push(qualifiedTargetPredicateSql("p"));
+    else if (filters.qualification === "historical") conditions.push(`p.qualification_status='verified' AND NOT ${qualifiedTargetPredicateSql("p")}`);
+    else { params.push(filters.qualification); conditions.push(`p.qualification_status = $${params.length}`); }
   }
   if (filters.category) {
     params.push(JSON.stringify([filters.category]));
@@ -923,6 +933,7 @@ export interface UpdateProspectInput {
   xUrl?: string | null;
   telegramUrl?: string | null;
   linkedinUrl?: string | null;
+  otherSocials?: { label: string; url: string }[];
   followerCount?: string | null;
   subscriberCount?: string | null;
   status?: PipelineStatus;
@@ -965,7 +976,9 @@ export async function updateProspect(
     input.instagramUrl !== undefined ||
     input.youtubeUrl !== undefined ||
     input.xUrl !== undefined ||
-    input.telegramUrl !== undefined
+    input.telegramUrl !== undefined ||
+    input.linkedinUrl !== undefined ||
+    input.otherSocials !== undefined
   ) {
     // An identity edit to this existing lead: duplicates the founder already linked to it are its
     // own family, never a conflict. Every other lead (and the exact-address unique index) still is.
@@ -985,6 +998,8 @@ export async function updateProspect(
         input.telegramUrl === undefined
           ? existing.telegramUrl
           : input.telegramUrl,
+      linkedinUrl: input.linkedinUrl === undefined ? existing.linkedinUrl : input.linkedinUrl,
+      otherSocials: input.otherSocials === undefined ? existing.otherSocials : input.otherSocials,
     }, undefined, { ignoreTarget: id });
     if (duplicate.some((match) => match.prospect.id !== id)) {
       throw new AppError(
@@ -1047,22 +1062,20 @@ export async function updateProspect(
   params.push(id);
   try {
     await db.transaction(async (tx) => {
-      if (["businessName","websiteUrl","instagramUrl","youtubeUrl","xUrl","telegramUrl"].some(key => key in input)) {
+      if (["businessName","websiteUrl","instagramUrl","youtubeUrl","xUrl","telegramUrl","linkedinUrl","otherSocials"].some(key => key in input)) {
         await tx.query("LOCK TABLE prospects IN SHARE ROW EXCLUSIVE MODE");
-        const raced = await checkDuplicate({ businessName: input.businessName ?? existing.businessName, websiteUrl: input.websiteUrl === undefined ? existing.websiteUrl : input.websiteUrl, aliases: existing.aliases, instagramUrl: input.instagramUrl === undefined ? existing.instagramUrl : input.instagramUrl, youtubeUrl: input.youtubeUrl === undefined ? existing.youtubeUrl : input.youtubeUrl, xUrl: input.xUrl === undefined ? existing.xUrl : input.xUrl, telegramUrl: input.telegramUrl === undefined ? existing.telegramUrl : input.telegramUrl }, tx, { ignoreTarget: id });
+        const raced = await checkDuplicate({ businessName: input.businessName ?? existing.businessName, websiteUrl: input.websiteUrl === undefined ? existing.websiteUrl : input.websiteUrl, aliases: existing.aliases, instagramUrl: input.instagramUrl === undefined ? existing.instagramUrl : input.instagramUrl, youtubeUrl: input.youtubeUrl === undefined ? existing.youtubeUrl : input.youtubeUrl, xUrl: input.xUrl === undefined ? existing.xUrl : input.xUrl, telegramUrl: input.telegramUrl === undefined ? existing.telegramUrl : input.telegramUrl, linkedinUrl: input.linkedinUrl === undefined ? existing.linkedinUrl : input.linkedinUrl, otherSocials: input.otherSocials === undefined ? existing.otherSocials : input.otherSocials }, tx, { ignoreTarget: id });
         if (raced.some(match => match.prospect.id !== id)) throw new AppError("Those changes match another existing business.", 409, "duplicate");
       }
       if (input.qualificationStatus === "verified") {
         // Close the candidate -> edit -> verified bypass without reclassifying already-verified
         // historical rows. The bar is the MODEL half of the shared qualified-target definition the
-        // research counts use: the lead model this record ALREADY had reads as eligible Tier 1 /
+        // research counts use: this record already has a current-policy assessment with both facts
         // Other. (The count's other conditions — a source-backed email, not archived/rejected/linked
         // duplicate — are enforced by the count predicate itself; an archived lead has no page and
         // 404s before reaching here.) It is checked before the edit, so changing a website or
         // identity cannot quietly turn a non-counting record into a counted one — that needs a fresh
-        // assessment, which re-derives the tier from current evidence. An email-no-website or
-        // Category B record therefore stays a candidate here; only the assessment's own derivation
-        // in saveProspect may label it. Hold the lead lock while checking.
+        // assessment, which re-derives status from current evidence. Hold the lead lock while checking.
         const current = (await tx.query<{ qualification_status: string }>(
           "SELECT qualification_status FROM prospects WHERE id=$1 FOR UPDATE", [id],
         )).rows[0];

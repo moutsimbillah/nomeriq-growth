@@ -12,8 +12,8 @@ afterAll(async()=>{const db=await getDb();for(const t of ["prospect_assessment_o
 async function seed(index:number,excluded=false){
  const key=crypto.randomUUID().replaceAll('-',''),url=`https://${key}.example.test`,profile=`https://instagram.com/${key}`;
  const result=await saveProspect({businessName:`${marker} ${index}`,websiteUrl:url,instagramUrl:profile,categories:["forex"],email:`owner@${key}.example.test`,emailSourceUrl:`${url}/contact`,qualificationStatus:"candidate",actorType:"seed"});ids.push(result.prospect.id);
- const findings:LeadFinding[]=["paid_signals","markets","email","identity","activity"].map(a=>({area:a as LeadFinding["area"],summary:"Source-confirmed fact",sourceUrl:`${url}/signals`,observedAt:now,verdict:"present"}));
- if(excluded)await saveLeadAssessment(result.prospect.id,{assessedAt:now,sourceKind:"research",eligibility:"excluded",exclusionReason:"Education only; no commercial signals",provenanceKey:crypto.randomUUID(),findings});
+ const findings:LeadFinding[]=["paid_signals","markets","email","identity","activity"].filter(a=>!excluded||a!=="paid_signals").map(a=>({area:a as LeadFinding["area"],summary:"Source-confirmed fact",sourceUrl:a==="email"?`${url}/contact`:`${url}/signals`,observedAt:now,verdict:"present"}));
+ if(excluded)await saveLeadAssessment(result.prospect.id,{assessedAt:now,sourceKind:"research",eligibility:"excluded",exclusionReason:"Mandatory signal-selling evidence is missing",provenanceKey:crypto.randomUUID(),findings});
  else await saveLeadAssessment(result.prospect.id,{assessedAt:now,sourceKind:"research",provenanceKey:crypto.randomUUID(),findings});
  return{id:result.prospect.id,url,profile};
 }
@@ -36,7 +36,7 @@ it("tier, fit and priority filters and facets match the current model across the
  }finally{await db.query("DELETE FROM prospect_assessment_overrides WHERE decided_by=$1",[userId]);await db.query("DELETE FROM users WHERE id=$1",[userId]);}
 });
 it("excluded records are hidden by default but available explicitly; no other record is removed",async()=>{
- const f=await seed(3,true);const all=await listProspectsPage({query:marker});expect(all.rows.some(p=>p.id===f.id)).toBe(false);
+ const f=await seed(3,true);const all=await listProspectsPage({query:marker});expect(all.rows.some(p=>p.id===f.id)).toBe(true);
  const excluded=await listProspectsPage({query:marker,tier:"excluded"});expect(excluded.rows.map(p=>p.id)).toEqual([f.id]);expect(excluded.total).toBe(1);
 });
 it("audience filtering uses a maximum, never sums or Telegram to promote a website-email lead",async()=>{

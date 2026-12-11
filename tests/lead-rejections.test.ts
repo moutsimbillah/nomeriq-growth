@@ -8,18 +8,19 @@ import { recordOfferRejection, latestOfferRejection } from "@/lib/services/lead-
 import { listFollowUpCandidates } from "@/lib/services/followups";
 import { sendDraft } from "@/lib/services/email-sending";
 import { getRecipientPolicy } from "@/lib/services/recipient-policy";
+import { assessmentFor } from "./helpers/lead-assessment";
 
 const ids: string[] = [];
 beforeAll(ensureWorkspaceDefaults);
 afterAll(async () => {
   const db=await getDb();
-  for(const table of ["outbound_sends","prospect_rejection_recommendations","suppressions","messages","conversations","drafts","prospect_emails","prospect_sources","prospect_aliases"]) await db.query(`DELETE FROM ${table} WHERE prospect_id=ANY($1::uuid[])`,[ids]);
+  for(const table of ["outbound_sends","prospect_rejection_recommendations","suppressions","messages","conversations","drafts","prospect_assessments","prospect_emails","prospect_sources","prospect_aliases"]) await db.query(`DELETE FROM ${table} WHERE prospect_id=ANY($1::uuid[])`,[ids]);
   await db.query("DELETE FROM audit_log WHERE entity_type='prospect' AND entity_id=ANY($1::text[])",[ids]);
   await db.query("DELETE FROM prospects WHERE id=ANY($1::uuid[])",[ids]); await closeDb();
 });
 async function fixture(body: string) {
   const key=crypto.randomUUID().replaceAll("-",""); const email=`owner@${key}.example.test`;
-  const saved=await saveProspect({ businessName:`Rejection fixture ${key}`,websiteUrl:`https://${key}.example.test`,categories:["crypto"],qualificationStatus:"candidate",email,emailSourceUrl:`https://${key}.example.test/contact`,actorType:"seed" });
+  const saved=await saveProspect({ businessName:`Rejection fixture ${key}`,websiteUrl:`https://${key}.example.test`,categories:["crypto"],qualificationStatus:"candidate",email,emailSourceUrl:`https://${key}.example.test/contact`,actorType:"seed",leadAssessment:assessmentFor(`https://${key}.example.test`,{emailSourceUrl:`https://${key}.example.test/contact`}) });
   const id=saved.prospect.id; ids.push(id); const db=await getDb();
   await db.query("UPDATE prospects SET status='contacted',founder_notes='Preserve founder note' WHERE id=$1",[id]);
   const conversationId=crypto.randomUUID(),messageId=crypto.randomUUID(),draftId=crypto.randomUUID(),firstContactDraftId=crypto.randomUUID(); const receivedAt=new Date().toISOString();

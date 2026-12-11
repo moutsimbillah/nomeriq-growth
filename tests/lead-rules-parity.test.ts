@@ -48,16 +48,12 @@ describe("lead rules parity", () => {
     expect(LEAD_RULES_VERSION).toMatch(/^lead-rules-\d{4}-\d{2}-\d{2}$/);
   });
 
-  it("carries the founder's amendments in the same text the agents receive", () => {
-    // These four decisions changed the original rules; if the canonical text
-    // ever loses them, every agent silently reverts to the superseded version.
-    expect(LEAD_RULES_TEXT).toContain("Founder-approved amendments — 7 Nov 2026");
-    expect(LEAD_RULES_TEXT).toContain("1,000 on one official Instagram or YouTube account");
-    expect(LEAD_RULES_TEXT).toContain("High 70, Medium 45, Unknown 30");
-    expect(LEAD_RULES_TEXT).toContain("Growth-Chat-Search");
-    // The tier model the engine relies on must be described, including the
-    // Category B record that is never emailed and never counted.
-    expect(LEAD_RULES_TEXT).toContain("Category B — Alternative contact");
-    expect(LEAD_RULES_TEXT).toContain("Email, no website");
+  it("carries the binary founder policy and historical-data protections", () => {
+    expect(LEAD_RULES_VERSION).toBe("lead-rules-2026-12-11");
+    expect(LEAD_RULES_TEXT).toContain("The business sells commercial trading signals.");
+    expect(LEAD_RULES_TEXT).toContain("The business publicly publishes a contact email");
+    expect(LEAD_RULES_TEXT).toContain("These are the only lead-quality qualification criteria");
+    expect(LEAD_RULES_TEXT).toContain("not automatically reclassified or counted");
+    expect(LEAD_RULES_TEXT).toContain("A qualified seller with no known website");
   });
 });

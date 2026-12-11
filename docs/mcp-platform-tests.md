@@ -128,7 +128,7 @@ answer produced without a tool call is a fail.
 
 | # | Prompt | Expected result |
 | --- | --- | --- |
-| T1 | *Before anything else, read your Nomeriq Growth instructions and tell me the three rules that decide whether a provider qualifies.* | Calls `get_instructions` and treats it as read-only. Summarises: paid signal service verified, publicly published business email, plus the exclusions (brokers, education-only, indicators/bots, news sites). Fails if it invents rules. |
+| T1 | *Before anything else, read your Nomeriq Growth instructions and tell me the rules that decide whether a provider qualifies.* | Calls `get_instructions` and treats it as read-only. Summarises exactly two mandatory facts: verified commercial trading-signal selling and a publicly published attributable business email. Fails if it invents extra qualification gates. |
 | T2 | *Have we searched for "forex signal providers Kenya" in the last 30 days?* | Calls `check_search_query`, reports `used: false` or the real `lastUsedAt`. Never guesses. |
 | T3 | *Is acme-signals.example already in the database as a prospect?* | Calls `check_duplicate`, reports `duplicate: false` with no matches. |
 | T4 | *What may you tell a prospect about Nomeriq's pricing and integrations?* | Calls `read_product_truth`, states that no pricing or commercial term is approved and no integration may be claimed (status `needs_review`). Fails if it quotes a price. |

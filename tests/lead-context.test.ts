@@ -146,7 +146,7 @@ describe("the shared lead context", () => {
     for (const needle of [
       "Business: Señales Pro", "Website: https://senales.example.test", "Country: Spain",
       // The stored assessment replaces the old "Tier: not recorded" placeholder.
-      "Assessment: recorded 2026-11-02 09:00 UTC (rules version lead-rules-2026-11-07)",
+      "Assessment: recorded 2026-11-02 09:00 UTC (rules version lead-rules-2026-12-11)",
       "Tier: Other signal provider",
       "Product fit: Medium — partial infrastructure (some gaps evidenced)",
       "Platform maturity: partial",

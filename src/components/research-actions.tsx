@@ -40,7 +40,7 @@ export function NewResearchButton({
   ]);
   const [regions, setRegions] = useState("Worldwide — include non-English markets");
   const [requirements, setRequirements] = useState(
-    "Only paid trading-signal providers with a source-confirmed public business email. Exclude brokers, education-only, stocks/options-only, indicators, bots, copy-trading-only, news sites and general communities. Verify one business per record.",
+    "Find businesses with verified commercial trading-signal sales and a publicly published, attributable business contact email. These are the only qualification criteria. Keep unverified candidates disqualified; never guess an email. Enrich optional details only when supported by evidence. Check duplicates before saving.",
   );
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);

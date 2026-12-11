@@ -20,7 +20,7 @@ const checkedAt=new Date().toISOString();
 function payload(kind:"website"|"email_only"|"category_b"|"excluded"="website"):SaveProspectInput{
  const key=crypto.randomUUID().replaceAll("-",""); const website=`https://${key}.example.test`,profile=`https://instagram.com/${key}`,url=kind==="email_only"?profile:website;
  const businessName=`Intake ${key}`;names.push(businessName);
- const fact=(area:LeadFinding["area"]):LeadFinding=>({area,summary:`Synthetic official ${area} evidence`,sourceUrl:`${url}/${area}`,observedAt:checkedAt,verdict:"present"});
+ const fact=(area:LeadFinding["area"]):LeadFinding=>({area,summary:`Synthetic official ${area} evidence`,sourceUrl:kind==="email_only"?profile:area==="email"?`${website}/contact`:`${url}/${area}`,observedAt:checkedAt,verdict:"present"});
  return{businessName,websiteUrl:kind==="email_only"?null:website,instagramUrl:profile,categories:kind==="excluded"?[]:["forex"],signalDescription:"Synthetic official paid Forex VIP signals service",sources:[{url:`${url}/signals`,label:"Official paid signals"}],email:kind==="category_b"||kind==="excluded"?null:`owner@${key}.example.test`,emailSourceUrl:kind==="email_only"?profile:`${website}/contact`,emailSourceType:kind==="email_only"?"official_social":"official_website",actorType:"api",leadAssessment:{assessedAt:checkedAt,eligibility:kind==="excluded"?"excluded":"eligible",exclusionReason:kind==="excluded"?"Stocks and options only; no eligible signal market":null,findings:[fact("paid_signals"),fact("markets"),fact("identity"),fact("activity"),...(kind==="category_b"||kind==="excluded"?[]:[fact("email")])]},contactRoutes:kind==="category_b"?[{platform:"telegram",routeKind:"bot",routeUrl:`https://t.me/${key}_bot`,officialStatus:"verified",checkedAt,sourceUrl:`${website}/contact`},{platform:"website",routeKind:"form",routeUrl:`${website}/contact`,officialStatus:"verified",checkedAt,sourceUrl:`${website}/contact`}]:[]};
 }
 async function count(table:string){const db=await getDb();return Number((await db.query<{n:string}>(`SELECT count(*) AS n FROM ${table}`)).rows[0].n);}
@@ -67,15 +67,15 @@ it("a published official-profile email without a website remains outreach-eligib
 it.each(["rest","mcp"] as const)("%s saves Category B without a guessed email and never prompts an email draft",async kind=>{
  const data=publicPayload(payload("category_b"));const response=await transport(kind,data);
  expect(response.ok).toBe(true);ids.push(response.data.prospect.id);
- expect(response.data.leadModel).toMatchObject({tier:"category_b",eligibility:"eligible"});expect(response.data.leadModel.contactRoutes).toHaveLength(2);
- expect(response.data.message).toContain("Never prepare or send email");
- await expect(assertLeadOutreachAllowed(response.data.prospect.id)).rejects.toMatchObject({code:"alternative_contact_only"});
+ expect(response.data.leadModel).toMatchObject({tier:"excluded",eligibility:"excluded"});expect(response.data.leadModel.contactRoutes).toHaveLength(2);
+ expect(response.data.leadModel.exclusionReason).toContain("published business contact email is missing");
+ await expect(assertLeadOutreachAllowed(response.data.prospect.id)).rejects.toMatchObject({code:"unqualified_lead"});
 });
-it("the portal saves an excluded stocks-only record with no eligible-market placeholder or email",async()=>{
+it("the portal disqualifies a record missing published email without requiring a market placeholder",async()=>{
  const data=publicPayload(payload("excluded"));
  const response=await portalPost(new Request("http://localhost:3100/api/leads",{method:"POST",headers:{origin:"http://localhost:3100","content-type":"application/json"},body:JSON.stringify(data)}));
  expect(response.status).toBe(200);const saved=(await response.json()).data;ids.push(saved.prospect.id);
- expect(saved.leadModel).toMatchObject({tier:"excluded",eligibility:"excluded",exclusionReason:"Stocks and options only; no eligible signal market"});expect(saved.prospect.categories).toEqual([]);expect(saved.prospect.qualificationStatus).toBe("rejected");
+ expect(saved.leadModel).toMatchObject({tier:"excluded",eligibility:"excluded",exclusionReason:"A publicly published business contact email is missing or unverified."});expect(saved.prospect.categories).toEqual([]);expect(saved.prospect.qualificationStatus).toBe("rejected");
 });
 it("invalid model evidence rolls back the prospect, addresses, sources and observations together",async()=>{
  const input=payload();input.leadAssessment!.findings=[{area:"paid_signals",summary:"Not this business's evidence",sourceUrl:"https://unrelated.example.test/signals",observedAt:checkedAt,verdict:"present"}];
@@ -117,10 +117,10 @@ it("the portal cannot turn a legacy verified label into verification without ass
  expect(response.status).toBe(200);const saved=(await response.json()).data;ids.push(saved.prospect.id);
  expect(saved.prospect).toMatchObject({qualificationStatus:"candidate",verifiedAt:null});
 });
-it("an incomplete modern assessment cannot be promoted through the generic edit path",async()=>{
- const input=payload();input.leadAssessment!.findings=input.leadAssessment!.findings!.filter(f=>f.area!=="activity");
+it("an assessment missing mandatory email evidence cannot be promoted through the generic edit path",async()=>{
+ const input=payload();input.leadAssessment!.findings=input.leadAssessment!.findings!.filter(f=>f.area!=="email");
  const saved=await saveProspect({...input,qualificationStatus:"verified"});ids.push(saved.prospect.id);
- expect(saved.prospect.qualificationStatus).toBe("candidate");
+ expect(saved.prospect.qualificationStatus).toBe("rejected");
  await expect(updateProspect(saved.prospect.id,{qualificationStatus:"verified"},auth.id)).rejects.toMatchObject({code:"assessment_required"});
 });
 it("candidate creation followed by an edit cannot bypass modern qualification",async()=>{
@@ -142,10 +142,11 @@ it("historical verified records and their evidence survive duplicate saves byte-
  expect(await snapshot()).toEqual(before);
  expect((await getLeadModel(saved.prospect.id)).assessmentId).toBeNull();
 });
-it.each(["email_only","category_b"] as const)("a %s record cannot be promoted to verified through the edit path without a fresh assessment",async kind=>{
+it("a disqualified no-email record cannot be promoted to verified through the edit path without a fresh assessment",async()=>{
+ const kind="category_b" as const;
  const input=payload(kind);const saved=await saveProspect(input);ids.push(saved.prospect.id);
- expect(saved.prospect.qualificationStatus).toBe("verified"); // the assessment's own eligible non-target tier
- expect(saved.leadModel?.tier).toBe(kind==="email_only"?"email_no_website":"category_b");
+ expect(saved.prospect.qualificationStatus).toBe("rejected");
+ expect(saved.leadModel?.tier).toBe("excluded");
  // Put the row in the state the gate protects: not already carrying a verified decision.
  await (await getDb()).query("UPDATE prospects SET qualification_status='candidate',verified_at=null,status='new' WHERE id=$1",[saved.prospect.id]);
  const key=crypto.randomUUID().replaceAll("-","");

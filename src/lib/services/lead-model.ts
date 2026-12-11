@@ -2,7 +2,7 @@ import { getDb, type DbClient } from "@/lib/db/client";
 import { AppError, domainFromUrl, iso, json, normalizeHandle } from "@/lib/utils";
 import { z } from "zod";
 import { checkDuplicate } from "@/lib/services/prospects";
-import { businessDomain } from "@/lib/leads/identity";
+import { businessDomain, isBusinessProfileForName, isBusinessWebsiteUrl, isSharedIdentityHost, sharedProfileKey } from "@/lib/leads/identity";
 import { assessmentSchema, audienceSchema, routeSchema, findingSchema, emptyLeadModel, establishedAudience, priorityFor, supportedFit, totalPriority, LEAD_RULES_VERSION, type AssessmentInput, type LeadModel, type LeadFinding, type LeadTier } from "@/lib/leads/model";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -37,9 +37,12 @@ function officialSource(value: string, lead: Row): boolean {
   try {
   const url = new URL(value);
   const website = lead.website_url ? new URL(lead.website_url) : null;
-  const shared = new Set(["instagram.com", "youtube.com", "t.me", "telegram.me", "linktr.ee", "x.com", "twitter.com"]);
-  if (website && !shared.has(domainFromUrl(website.href) ?? "") && domainFromUrl(url.href) === domainFromUrl(website.href)) return true;
-  return [lead.instagram_url, lead.youtube_url, lead.telegram_url, lead.x_url].filter(Boolean).some((source: string) => {
+  if (website && isBusinessWebsiteUrl(website.href, String(lead.business_name ?? "")) && !isSharedIdentityHost(url.href) && domainFromUrl(url.href) === domainFromUrl(website.href)) return true;
+  const otherSocials = json<{ url?: string }[]>(lead.other_socials, []).map(item => item.url).filter((source): source is string => Boolean(source));
+  const profileUrls = [lead.website_url, lead.instagram_url, lead.youtube_url, lead.telegram_url, lead.x_url, lead.linkedin_url, ...otherSocials].filter((source): source is string => Boolean(source) && isSharedIdentityHost(source));
+  return profileUrls.some((source: string) => {
+    if (!isBusinessProfileForName(source, String(lead.business_name ?? "")) || !isBusinessProfileForName(url.href, String(lead.business_name ?? ""))) return false;
+    if (sharedProfileKey(source) === sharedProfileKey(url.href)) return true;
     try { const profile = new URL(source); const p = profile.pathname.replace(/\/$/, ""); return url.hostname.replace(/^www\./, "") === profile.hostname.replace(/^www\./, "") && (url.pathname.replace(/\/$/, "") === p || Boolean(p && url.pathname.startsWith(p + "/"))); }
     catch { return false; }
   });
@@ -65,20 +68,28 @@ export async function saveLeadAssessment(prospectId: string, input: AssessmentIn
     const checks = {
       paidSignals: data.findings.some(f => f.area === "paid_signals" && f.verdict === "present"),
       eligibleMarket: json<string[]>(lead.categories, []).some(c => ["forex", "metals", "crypto", "indices", "commodities"].includes(c)) && data.findings.some(f => f.area === "markets" && f.verdict === "present"),
-      publishedEmail: emails.some(e => e.source_type !== "founder_entered" && officialSource(e.source_url, lead)) && data.findings.some(f => f.area === "email" && f.verdict === "present"),
+      publishedEmail: emails.some(e => e.source_type !== "founder_entered" && officialSource(e.source_url, lead) && data.findings.some(f => f.area === "email" && f.verdict === "present" && f.sourceUrl === e.source_url)),
       officialWebsite: Boolean(businessDomain(lead.website_url)),
       uniqueBusiness: await uniqueBusiness(tx, lead),
       active: data.findings.some(f => f.area === "activity" && f.verdict === "present"),
     };
     const base = await getLeadModel(prospectId, tx);
     const routes = base.contactRoutes.some(r => r.officialStatus === "verified");
-    const businessEligible = checks.paidSignals && checks.eligibleMarket && checks.uniqueBusiness && checks.active;
+    // These additional checks are retained as diagnostics/integrity signals only.
+    // Qualification itself has exactly two evidence gates: commercial signals and published email.
+    const businessEligible = checks.paidSignals && checks.publishedEmail;
     let tier: LeadTier | null = null;
     let eligibility = data.eligibility;
-    if (eligibility === "excluded") tier = "excluded";
-    else if (businessEligible && checks.publishedEmail) { tier = checks.officialWebsite ? establishedAudience(base.audiences) ? "tier_1" : "other" : "email_no_website"; eligibility = "eligible"; }
-    else if (businessEligible && !emails.some(e => e.source_type !== "founder_entered") && routes) { tier = "category_b"; eligibility = "eligible"; }
-    else eligibility = "unknown";
+    if (data.sourceKind === "founder" && eligibility === "excluded") tier = "excluded";
+    else if (businessEligible) { tier = checks.officialWebsite && establishedAudience(base.audiences) ? "tier_1" : checks.officialWebsite ? "other" : "email_no_website"; eligibility = "eligible"; }
+    else { eligibility = "excluded"; tier = "excluded"; }
+    const exclusionReason = eligibility === "excluded"
+      ? data.sourceKind === "founder" && data.eligibility === "excluded"
+        ? data.exclusionReason?.trim() || "The founder disqualified this prospect."
+        : !checks.paidSignals
+          ? "Commercial trading-signal selling evidence is missing or unverified."
+          : "A publicly published business contact email is missing or unverified."
+      : data.exclusionReason;
     const fit = supportedFit(data);
     const model: LeadModel = { ...base, tier, eligibility, productFit: fit, findings: data.findings, capabilityGaps: data.capabilityGaps, assessedAt: data.assessedAt };
     const components = priorityFor(model, new Date(data.assessedAt));
@@ -86,7 +97,7 @@ export async function saveLeadAssessment(prospectId: string, input: AssessmentIn
       prospect_id: prospectId, rules_version: LEAD_RULES_VERSION, assessed_at: new Date(data.assessedAt).toISOString(),
       source_kind: data.sourceKind, source_reference: data.sourceReference, source_agent: data.sourceAgent,
       ai_provider: data.aiProvider, ai_model: data.aiModel, eligibility, eligibility_checks: checks,
-      exclusion_reason: data.exclusionReason, tier, platform_maturity: data.findings.some(f=>["delivery","membership","dashboard","publishing","performance","payments"].includes(f.area) && f.verdict==="present") ? data.platformMaturity : "unknown",
+      exclusion_reason: exclusionReason, tier, platform_maturity: data.findings.some(f=>["delivery","membership","dashboard","publishing","performance","payments"].includes(f.area) && f.verdict==="present") ? data.platformMaturity : "unknown",
       mobile_app_status: data.mobileAppStatus === "verified_present" && !data.findings.some(f => f.area === "app" && f.verdict === "present") || data.mobileAppStatus === "verified_absent" && !data.findings.some(f => f.area === "app" && f.verdict === "absent") ? "unknown" : data.mobileAppStatus,
       product_fit: fit, capability_gaps: data.capabilityGaps, findings: data.findings, sources_checked: data.sourcesChecked,
       missing_information: data.missingInformation, fit_reasoning: fit === "unknown" && data.productFit !== "unknown" ? "Insufficient supporting infrastructure evidence; fit needs research." : data.fitReasoning,
@@ -126,12 +137,33 @@ export async function getLeadModels(ids: string[], client?: DbClient): Promise<M
   const overrides = (await db.query<Row>(`SELECT DISTINCT ON (prospect_id,field_name) * FROM prospect_assessment_overrides WHERE prospect_id=ANY($1::uuid[]) ORDER BY prospect_id,field_name,decided_at DESC,id DESC`, [ids])).rows;
   const audiences = (await db.query<Row>(`SELECT DISTINCT ON (prospect_id,platform,account_key) * FROM prospect_audience_observations WHERE prospect_id=ANY($1::uuid[]) ORDER BY prospect_id,platform,account_key,checked_at DESC,created_at DESC,id DESC`, [ids])).rows;
   const routes = (await db.query<Row>(`SELECT DISTINCT ON (prospect_id,platform,route_kind,coalesce(handle,''),coalesce(route_url,'')) * FROM prospect_contact_route_observations WHERE prospect_id=ANY($1::uuid[]) ORDER BY prospect_id,platform,route_kind,coalesce(handle,''),coalesce(route_url,''),checked_at DESC,id DESC`, [ids])).rows;
-  for (const a of assessments) result.set(a.prospect_id, { ...result.get(a.prospect_id)!, assessmentId:a.id, tier:a.tier, eligibility:a.eligibility, exclusionReason:a.exclusion_reason, eligibilityChecks:json(a.eligibility_checks,{}), productFit:a.product_fit, platformMaturity:a.platform_maturity, mobileAppStatus:a.mobile_app_status, fitReasoning:a.fit_reasoning, capabilityGaps:json(a.capability_gaps,[]), findings:json(a.findings,[]), sourcesChecked:json(a.sources_checked,[]), missingInformation:json(a.missing_information,[]), researchConfidence:a.research_confidence, priorityScore:a.priority_score===null?null:Number(a.priority_score), priorityProvisional:a.priority_provisional, priorityComponents:json(a.priority_components,emptyLeadModel().priorityComponents), assessedAt:iso(a.assessed_at) });
+  const publishedEmails = (await db.query<{ prospect_id: string; source_url: string }>(
+    `SELECT DISTINCT prospect_id,source_url FROM prospect_emails WHERE prospect_id=ANY($1::uuid[]) AND source_type <> 'founder_entered'`, [ids],
+  )).rows;
+  const publishedSources = new Map<string, Set<string>>();
+  for (const email of publishedEmails) {
+    const sources = publishedSources.get(email.prospect_id) ?? new Set<string>();
+    sources.add(email.source_url);
+    publishedSources.set(email.prospect_id, sources);
+  }
+  for (const a of assessments) result.set(a.prospect_id, { ...result.get(a.prospect_id)!, assessmentId:a.id, rulesVersion:a.rules_version, tier:a.tier, eligibility:a.eligibility, exclusionReason:a.exclusion_reason, eligibilityChecks:json(a.eligibility_checks,{}), productFit:a.product_fit, platformMaturity:a.platform_maturity, mobileAppStatus:a.mobile_app_status, fitReasoning:a.fit_reasoning, capabilityGaps:json(a.capability_gaps,[]), findings:json(a.findings,[]), sourcesChecked:json(a.sources_checked,[]), missingInformation:json(a.missing_information,[]), researchConfidence:a.research_confidence, priorityScore:a.priority_score===null?null:Number(a.priority_score), priorityProvisional:a.priority_provisional, priorityComponents:json(a.priority_components,emptyLeadModel().priorityComponents), assessedAt:iso(a.assessed_at) });
   const fields: Record<string,string> = { eligibility:"eligibility",tier:"tier",platform_maturity:"platformMaturity",mobile_app_status:"mobileAppStatus",capability_gaps:"capabilityGaps",product_fit:"productFit",research_confidence:"researchConfidence",priority_score:"priorityScore" };
   for (const o of overrides) if (o.decision === "set") { const m = result.get(o.prospect_id)!; (m as unknown as Row)[fields[o.field_name]] = json(o.value, o.value); m.overriddenFields.push(o.field_name); }
   for (const a of audiences) result.get(a.prospect_id)!.audiences.push({ id:a.id, platform:a.platform, accountKey:a.account_key, handle:a.handle, accountUrl:a.account_url, countValue:a.count_value===null?null:Number(a.count_value), countState:a.count_state, checkedAt:iso(a.checked_at)!, sourceUrl:a.source_url, isApproximate:a.is_approximate, displayedText:a.displayed_text, officialLinkSourceUrl:a.official_link_source_url, provenanceKey:a.provenance_key });
   for (const r of routes) result.get(r.prospect_id)!.contactRoutes.push({ id:r.id,platform:r.platform,routeKind:r.route_kind,handle:r.handle,routeUrl:r.route_url,officialStatus:r.official_status,checkedAt:iso(r.checked_at)!,sourceUrl:r.source_url,officialLinkSourceUrl:r.official_link_source_url,notes:r.notes,provenanceKey:r.provenance_key });
-  for (const m of result.values()) {
+  for (const [prospectId, m] of result) {
+    if (m.rulesVersion === LEAD_RULES_VERSION && m.eligibility === "eligible") {
+      const hasSignalEvidence = m.findings.some(f => f.area === "paid_signals" && f.verdict === "present");
+      const savedSources = publishedSources.get(prospectId) ?? new Set<string>();
+      const hasPublishedEmailEvidence = m.findings.some(f => f.area === "email" && f.verdict === "present" && savedSources.has(f.sourceUrl));
+      if (!hasSignalEvidence || !hasPublishedEmailEvidence) {
+        m.eligibility = "excluded";
+        m.tier = "excluded";
+        m.exclusionReason = !hasSignalEvidence
+          ? "Commercial trading-signal selling evidence is missing or unverified."
+          : "A publicly published business contact email is missing or unverified.";
+      }
+    }
     m.priorityProvisional = m.productFit === "unknown";
     if (m.assessmentId && m.tier && m.tier !== "excluded") { m.priorityComponents = priorityFor(m, new Date(m.assessedAt!)); if (!m.overriddenFields.includes("priority_score")) m.priorityScore = totalPriority(m.priorityComponents); }
     if (m.eligibility === "excluded" || m.tier === "excluded") { m.tier="excluded"; m.priorityScore=null; }

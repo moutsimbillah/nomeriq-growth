@@ -8,7 +8,7 @@ import { getWorkspaceSettings } from "./settings";
 
 /**
  * `verified_count` is the job's progress toward its target and is the ONLY figure completion
- * reads: the shared qualified-target predicate (effective Tier 1 / Other, eligible). It counts
+ * reads: the shared current-policy binary qualification predicate. It counts
  * prospects rows through EXISTS, so repeated saves, several emails or several assessments of one
  * lead count once. `email_count` stays a raw total (verified job leads with any stored email,
  * whatever their tier) and is never used as target progress.
@@ -282,7 +282,7 @@ export async function recordDraftSaved(
 
 export async function getResearchOverview(): Promise<{
   activeJobs: number;
-  /** Effective eligible Tier 1 / Other leads across jobs — the only target-progress figure. */
+  /** Effective current-policy qualified leads across jobs — the only target-progress figure. */
   totalVerified: number;
   /** Raw stored total: verified-status leads with any email, whatever their tier. Not progress. */
   totalEmailsStored: number;

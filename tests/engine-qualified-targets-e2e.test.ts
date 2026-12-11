@@ -12,6 +12,7 @@ import {
 } from "@/lib/services/research";
 import { saveProspect } from "@/lib/services/prospects";
 import { getLeadModel } from "@/lib/services/lead-model";
+import { listResearchCandidates } from "@/lib/services/research-candidates";
 import { runResearchTick } from "@/lib/services/research-engine";
 import type { ResearchProvider } from "@/lib/deepseek/research-provider";
 import { createFakeProvider, qualifyingSite, telegramOnlySite } from "./fake-provider";
@@ -24,8 +25,8 @@ import { assessmentFor } from "./helpers/lead-assessment";
  * no network is touched; the database is the isolated per-run PGlite instance. Nothing here starts a
  * live job or spends money.
  *
- * What it proves: a fully evidenced Tier 1/Other lead found by the engine increments target progress;
- * Category B and email-no-website records are saved but never counted; a re-discovered duplicate and
+ * What it proves: a fully evidenced lead found by the engine increments target progress;
+ * signal sellers without an email remain disqualified, while a website-less email-qualified lead counts; a re-discovered duplicate and
  * a retried tick cannot double-count; and only an active job completes, at the qualified target.
  */
 
@@ -62,7 +63,10 @@ async function tickUntil(
     if (await done()) return;
     await runResearchTick(jobId, { provider, workerId: `synthetic-${i}` });
   }
-  if (!(await done())) throw new Error("The synthetic engine did not reach the expected state.");
+  if (!(await done())) {
+    const candidates = await listResearchCandidates(jobId);
+    throw new Error(`The synthetic engine did not reach the expected state: ${JSON.stringify(candidates.map(candidate => ({ status: candidate.status, lastError: candidate.lastError, websiteUrl: candidate.websiteUrl })))}`);
+  }
 }
 
 async function prospectsIn(jobId: string): Promise<{ id: string; business_name: string }[]> {
@@ -125,14 +129,15 @@ describe("synthetic engine → save → count → completion", () => {
     expect(await completedEvents(jobId)).toBe(1);
   });
 
-  it("Category B and email-without-website records are saved but never increment the target", async () => {
+  it("missing email stays disqualified while a qualified provider without a website counts", async () => {
     const jobId = await newJob(2);
     const { provider } = createFakeProvider({
       sites: [telegramOnlySite({ domain: "synth-catb.example.com", businessName: "Synth Catb Signals" })],
     });
 
-    // Category B, discovered and saved by the engine itself.
-    await tickUntil(jobId, provider, async () => (await prospectsIn(jobId)).some((p) => p.business_name === "Synth Catb Signals"));
+    // The engine retains the candidate outcome without creating a prospect or target count.
+    await tickUntil(jobId, provider, async () => (await listResearchCandidates(jobId)).some((c) => c.status === "rejected"));
+    expect(await prospectsIn(jobId)).toHaveLength(0);
 
     // Email-no-website, saved through the same shared save service with a real assessment.
     const key = `cb${crypto.randomUUID().replaceAll("-", "")}`;
@@ -149,18 +154,18 @@ describe("synthetic engine → save → count → completion", () => {
       sources: [{ url: `${profile}/signals`, label: "Official profile signals" }],
       researchJobId: jobId,
       actorType: "api",
-      leadAssessment: assessmentFor(profile),
+      leadAssessment: assessmentFor(profile, { emailSourceUrl: profile }),
     });
-    expect(savedNoWebsite.prospect.qualificationStatus).toBe("verified"); // stored, but not counted
+    expect(savedNoWebsite.prospect.qualificationStatus).toBe("verified");
     expect(savedNoWebsite.leadModel?.tier).toBe("email_no_website");
 
     const job = (await getResearchJob(jobId))!;
-    expect(job.verifiedCount).toBe(0); // neither record counts toward the target
+    expect(job.verifiedCount).toBe(1); // website-less qualified seller counts equally
     expect(job.status).toBe("active"); // so the job must keep working
-    expect(job.emailCount).toBe(1); // the raw stored-email total is separate and does see one
-    expect(await completedEvents(jobId)).toBe(0);
+    expect(job.emailCount).toBe(1);
+    expect(await completedEvents(jobId)).toBe(0); // target is two; one qualified provider remains
     const models = await Promise.all((await prospectsIn(jobId)).map((p) => getLeadModel(p.id)));
-    expect(models.some((m) => m.tier === "category_b")).toBe(true);
+    expect(models.every((m) => m.tier !== "category_b")).toBe(true);
     expect(models.some((m) => m.tier === "email_no_website")).toBe(true);
   });
 

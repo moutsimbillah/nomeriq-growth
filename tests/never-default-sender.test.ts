@@ -24,6 +24,7 @@ import { getDraft } from "@/lib/services/drafts";
 import { sendDraft } from "@/lib/services/email-sending";
 import { ensureWorkspaceDefaults } from "@/lib/services/settings";
 import { AppError } from "@/lib/utils";
+import { addQualifiedOutreachAssessment } from "./helpers/qualified-outreach-fixture";
 
 /**
  * A mailbox is only ever the sender for the leads pinned to it.
@@ -79,11 +80,12 @@ async function newAccount(
 async function newProspect(): Promise<string> {
   const db = await getDb();
   seq += 1;
+  const website = `https://never-default-${seq}.example.test`;
   const row = await db.query<{ id: string }>(
-    `INSERT INTO prospects (id, business_name, name_key, created_by_type)
-     VALUES (gen_random_uuid(), $1, $2, 'founder')
+    `INSERT INTO prospects (id, business_name, name_key, website_url, domain_key, created_by_type)
+     VALUES (gen_random_uuid(), $1, $2, $3, $4, 'founder')
      RETURNING id`,
-    [`Never Default Co ${seq}`, `never-default-${seq}-${Date.now()}`],
+    [`Never Default Co ${seq}`, `never-default-${seq}-${Date.now()}`, website, new URL(website).hostname],
   );
   created.prospects.push(row.rows[0].id);
   return row.rows[0].id;
@@ -91,11 +93,13 @@ async function newProspect(): Promise<string> {
 
 async function addVerifiedEmail(prospectId: string, email: string): Promise<void> {
   const db = await getDb();
+  const website = (await db.query<{ website_url: string }>("SELECT website_url FROM prospects WHERE id=$1", [prospectId])).rows[0]!.website_url;
   await db.query(
     `INSERT INTO prospect_emails (id, prospect_id, email, normalized_email, source_url, source_type)
      VALUES (gen_random_uuid(), $1, $2, $2, $3, 'official_website')`,
-    [prospectId, email, "https://never-default.example/contact"],
+    [prospectId, email, `${website}/contact`],
   );
+  await addQualifiedOutreachAssessment(db, prospectId, `${website}/signals`, `${website}/contact`);
 }
 
 async function newFirstContactDraft(prospectId: string, recipient: string): Promise<string> {
@@ -131,6 +135,9 @@ beforeAll(async () => {
 });
 afterAll(async () => {
   const db = await getDb();
+  await db.query(`DELETE FROM prospect_assessments WHERE prospect_id=ANY($1::uuid[])`, [created.prospects]);
+  await db.query(`DELETE FROM prospect_emails WHERE prospect_id=ANY($1::uuid[])`, [created.prospects]);
+  await db.query(`DELETE FROM drafts WHERE prospect_id=ANY($1::uuid[])`, [created.prospects]);
   for (const id of created.prospects) await db.query(`DELETE FROM prospects WHERE id = $1`, [id]);
   for (const id of created.accounts) await db.query(`DELETE FROM email_accounts WHERE id = $1`, [id]);
   await closeDb();

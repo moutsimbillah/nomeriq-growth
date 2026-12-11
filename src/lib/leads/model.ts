@@ -22,7 +22,7 @@ export const observedDate = z.string().datetime({ offset: true }).refine(value =
 export const findingSchema = z.object({
   area: z.enum(["paid_signals", "markets", "email", "identity", "activity", "delivery", "membership", "dashboard", "publishing", "performance", "payments", "app", "gap"]),
   summary: z.string().trim().min(3).max(4000), sourceUrl: publicUrl, observedAt: observedDate,
-  verdict: z.enum(["present", "absent", "unknown"]).default("present"),
+  verdict: z.enum(["present", "absent", "unknown"]).default("unknown"),
   activityAt: observedDate.optional(),
 }).strict();
 export type LeadFinding = z.infer<typeof findingSchema>;
@@ -62,7 +62,7 @@ export type AssessmentInput = z.input<typeof assessmentSchema>;
 export type ParsedAssessment = z.infer<typeof assessmentSchema>;
 export interface PriorityComponents { productFit: number; tier: number; audience: number; evidence: number; activity: number }
 export interface LeadModel {
-  assessmentId: string | null; tier: LeadTier | null; eligibility: "unknown" | "eligible" | "excluded";
+  assessmentId: string | null; rulesVersion: string | null; tier: LeadTier | null; eligibility: "unknown" | "eligible" | "excluded";
   exclusionReason: string | null; eligibilityChecks: Record<string, boolean>; productFit: ProductFit;
   platformMaturity: string; mobileAppStatus: string; fitReasoning: string;
   capabilityGaps: LeadFinding[]; findings: LeadFinding[]; sourcesChecked: { url: string; checkedAt: string }[];
@@ -71,7 +71,7 @@ export interface LeadModel {
   overriddenFields: string[]; audiences: AudienceObservation[]; contactRoutes: ContactRoute[];
 }
 export function emptyLeadModel(): LeadModel {
-  return { assessmentId: null, tier: null, eligibility: "unknown", exclusionReason: null, eligibilityChecks: {}, productFit: "unknown", platformMaturity: "unknown", mobileAppStatus: "unknown", fitReasoning: "", capabilityGaps: [], findings: [], sourcesChecked: [], missingInformation: [], researchConfidence: "unknown", priorityScore: null, priorityProvisional: true, priorityComponents: { productFit: 30, tier: 0, audience: 0, evidence: 0, activity: 0 }, assessedAt: null, overriddenFields: [], audiences: [], contactRoutes: [] };
+  return { assessmentId: null, rulesVersion: null, tier: null, eligibility: "unknown", exclusionReason: null, eligibilityChecks: {}, productFit: "unknown", platformMaturity: "unknown", mobileAppStatus: "unknown", fitReasoning: "", capabilityGaps: [], findings: [], sourcesChecked: [], missingInformation: [], researchConfidence: "unknown", priorityScore: null, priorityProvisional: true, priorityComponents: { productFit: 30, tier: 0, audience: 0, evidence: 0, activity: 0 }, assessedAt: null, overriddenFields: [], audiences: [], contactRoutes: [] };
 }
 export function largestAudience(accounts: AudienceObservation[], tier: LeadTier | null): number | null {
   const platforms = tier === "category_b" || tier === "email_no_website" ? ["instagram", "youtube", "telegram"] : ["instagram", "youtube"];

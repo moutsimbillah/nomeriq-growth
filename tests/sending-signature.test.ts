@@ -8,6 +8,7 @@ import { createEmailAccount, getEmailAccountRecord, updateEmailAccount } from "@
 import { sendDraft } from "@/lib/services/email-sending";
 import { ensureWorkspaceDefaults, getWorkspaceSettings, updateWorkspaceSettings } from "@/lib/services/settings";
 import type { ProspectDetail } from "@/lib/types";
+import { addQualifiedOutreachAssessment } from "./helpers/qualified-outreach-fixture";
 
 /**
  * The signature the founder actually sees on a sent email: a profile's own, added at send, once.
@@ -55,8 +56,9 @@ async function newProspectWithDraft(body: string): Promise<{ prospectId: string;
   await db.query(
     `INSERT INTO prospect_emails (id, prospect_id, email, normalized_email, source_url, source_type)
      VALUES (gen_random_uuid(), $1, $2, $2, $3, 'official_website')`,
-    [prospectId, recipient, `https://${domain}`],
+    [prospectId, recipient, `https://${domain}/contact`],
   );
+  await addQualifiedOutreachAssessment(db, prospectId, `https://${domain}/signals`, `https://${domain}/contact`);
   const draft = await db.query<{ id: string }>(
     `INSERT INTO drafts (id, prospect_id, kind, sequence, status, subject, body, recipient_email,
                          ai_generated, warnings, created_by_type, approved_at)
@@ -86,6 +88,8 @@ beforeAll(async () => {
 });
 afterAll(async () => {
   const db = await getDb();
+  await db.query(`DELETE FROM prospect_assessments WHERE prospect_id = ANY($1::uuid[])`, [created.prospects]);
+  await db.query(`DELETE FROM prospect_emails WHERE prospect_id = ANY($1::uuid[])`, [created.prospects]);
   for (const id of created.prospects) await db.query(`DELETE FROM prospects WHERE id = $1`, [id]);
   for (const id of created.accounts) await db.query(`DELETE FROM email_accounts WHERE id = $1`, [id]);
   await db.query(`DELETE FROM users WHERE id = $1`, [userId]);

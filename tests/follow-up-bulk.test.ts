@@ -7,6 +7,7 @@ import { hashPassword } from "@/lib/auth/password";
 import { FOLLOW_UP_BATCH_MAX, prepareFollowUpDraftOutcome } from "@/lib/services/followups";
 import { approveDrafts } from "@/lib/services/drafts";
 import { ensureWorkspaceDefaults } from "@/lib/services/settings";
+import { addQualifiedOutreachAssessment } from "./helpers/qualified-outreach-fixture";
 
 /**
  * Email item 4 — follow-ups in bulk. The founder ticks rows and clicks Prepare selected, or Prepare
@@ -37,6 +38,7 @@ async function seedLead(index: number): Promise<string> {
      VALUES (gen_random_uuid(), $1, $2, $2, $3, 'official_website', true)`,
     [id, email, `https://${domain}`],
   );
+  await addQualifiedOutreachAssessment(db, id, `https://${domain}/signals`, `https://${domain}`);
   const sentAt = new Date(Date.now() - (index + 12) * 86_400_000).toISOString();
   await db.query(
     `INSERT INTO conversations (id, prospect_id, subject, last_outbound_at, unread_count)
@@ -87,6 +89,7 @@ afterAll(async () => {
   const db = await getDb();
   await db.query(`DELETE FROM drafts WHERE prospect_id = ANY($1::uuid[])`, [leads]);
   await db.query(`DELETE FROM conversations WHERE prospect_id = ANY($1::uuid[])`, [leads]);
+  await db.query(`DELETE FROM prospect_assessments WHERE prospect_id = ANY($1::uuid[])`, [leads]);
   await db.query(`DELETE FROM prospect_emails WHERE prospect_id = ANY($1::uuid[])`, [leads]);
   await db.query(`DELETE FROM prospects WHERE id = ANY($1::uuid[])`, [leads]);
   await db.query(`DELETE FROM users WHERE id = $1`, [userId]);

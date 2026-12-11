@@ -24,6 +24,7 @@ import { recordResearchUsage } from "./research-usage";
 import { mapDraft } from "./mappers";
 import { assertLeadOutreachAllowed } from "./lead-outreach-guard";
 import { assertNoDuplicateContact, lockSendReservations } from "./duplicate-contact";
+import { qualifiedTargetPredicateSql } from "@/lib/leads/qualified-target";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
@@ -227,6 +228,15 @@ async function recipientIsVerified(
   return emails.some((email) => normalizeEmail(email) === normalizeEmail(recipient));
 }
 
+async function dbTargetQualified(prospectId: string): Promise<boolean> {
+  const db = await getDb();
+  const result = await db.query<{ qualified: boolean }>(
+    `SELECT EXISTS (SELECT 1 FROM prospects p WHERE p.id=$1 AND ${qualifiedTargetPredicateSql("p")}) AS qualified`,
+    [prospectId],
+  );
+  return result.rows[0]?.qualified === true;
+}
+
 export async function generateDraftForProspect(input: {
   prospectId: string;
   actorType: "founder" | "chatgpt" | "claude" | "deepseek" | "api" | "seed" | "legacy";
@@ -237,7 +247,7 @@ export async function generateDraftForProspect(input: {
   const prospect = await getProspect(input.prospectId);
   if (!prospect) throw new AppError("Prospect not found.", 404, "prospect_not_found");
   await assertLeadOutreachAllowed(prospect.id);
-  if (prospect.qualificationStatus !== "verified") {
+  if (prospect.qualificationStatus !== "verified" || !(await dbTargetQualified(prospect.id))) {
     throw new AppError(
       "A draft can only be prepared for a verified prospect.",
       409,
@@ -420,7 +430,7 @@ export async function savePreparedFirstContactDraft(input: {
   const prospect = await getProspect(input.prospectId);
   if (!prospect) throw new AppError("Prospect not found.", 404, "prospect_not_found");
   await assertLeadOutreachAllowed(prospect.id);
-  if (prospect.qualificationStatus !== "verified" || !prospect.contactEmail) {
+  if (prospect.qualificationStatus !== "verified" || !prospect.contactEmail || !(await dbTargetQualified(prospect.id))) {
     throw new AppError(
       "A draft needs a verified prospect with a source-confirmed email.",
       409,
