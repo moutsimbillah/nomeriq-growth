@@ -6,6 +6,7 @@ import { sendDraft } from "@/lib/services/email-sending";
 import { saveAgentFollowUpDrafts } from "@/lib/services/agent-followups";
 import { listFollowUpCandidates } from "@/lib/services/followups";
 import { ensureWorkspaceDefaults } from "@/lib/services/settings";
+import { addQualifiedOutreachAssessment } from "./helpers/qualified-outreach-fixture";
 
 /** Whole-lead recipient policy across send, final send guard and follow-up preparation. */
 let db: DbClient;
@@ -30,6 +31,7 @@ async function lead(opts: { contacted?: boolean } = {}) {
   await db.query(`INSERT INTO prospect_emails (id,prospect_id,email,normalized_email,source_url,source_type,is_primary,created_at)
     VALUES (gen_random_uuid(),$1,$2,$2,$4,'official_website',true,now()-interval '2 days'),
            (gen_random_uuid(),$1,$3,$3,$4 || '/team','official_website',false,now()-interval '1 day')`, [id, primary, alt, `https://${domain}`]);
+  await addQualifiedOutreachAssessment(db, id, `https://${domain}/signals`, `https://${domain}`);
   if (opts.contacted !== false) {
     await db.query(`INSERT INTO conversations (id,prospect_id,subject,last_outbound_at) VALUES ($1,$2,'Original',$3)`, [conversationId, id, daysAgo(20)]);
     await db.query(`INSERT INTO drafts (id,prospect_id,kind,sequence,status,subject,body,recipient_email,created_by_type,sent_at,created_at)
@@ -87,6 +89,8 @@ afterAll(async () => {
   await db.query(`DELETE FROM messages WHERE prospect_id=ANY($1::uuid[]) OR conversation_id IN (SELECT id FROM conversations WHERE prospect_id=ANY($1::uuid[]))`, [leads]);
   await db.query(`DELETE FROM drafts WHERE prospect_id=ANY($1::uuid[])`, [leads]);
   await db.query(`DELETE FROM conversations WHERE prospect_id=ANY($1::uuid[])`, [leads]);
+  await db.query(`DELETE FROM prospect_assessments WHERE prospect_id=ANY($1::uuid[])`, [leads]);
+  await db.query(`DELETE FROM prospect_assessments WHERE prospect_id=ANY($1::uuid[])`, [leads]);
   await db.query(`DELETE FROM prospect_emails WHERE prospect_id=ANY($1::uuid[])`, [leads]);
   await db.query(`UPDATE prospects SET sending_account_id=null WHERE id=ANY($1::uuid[])`, [leads]).catch(() => undefined);
   await db.query(`DELETE FROM prospects WHERE id=ANY($1::uuid[])`, [leads]);

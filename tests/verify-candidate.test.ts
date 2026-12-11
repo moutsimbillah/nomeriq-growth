@@ -214,6 +214,7 @@ describe("officialEvidenceUrls", () => {
   it("accepts same-site pages and an explicitly linked official profile, nothing else", () => {
     const urls = officialEvidenceUrls({
       siteDomain: "signals.example.com",
+      businessSourceUrls: ["https://signals.example.com/", "https://signals.example.com/pricing"],
       pages: [
         { url: "https://signals.example.com/", title: "", content: "" },
         { url: "https://signals.example.com/pricing", title: "", content: "" },
@@ -224,6 +225,8 @@ describe("officialEvidenceUrls", () => {
         youtubeUrl: null,
         telegramUrl: null,
         xUrl: null,
+        linkedinUrl: null,
+        otherSocials: [],
       },
     });
     expect(urls).toContain("https://signals.example.com/");
@@ -232,5 +235,65 @@ describe("officialEvidenceUrls", () => {
     // accepted evidence source — the lead model's own official-source rule has
     // no app-store exception, so the engine must not invent one either.
     expect(urls).not.toContain("https://apps.apple.com/app/example/id123");
+  });
+
+  it("does not treat an unrelated discovery URL as attributable business evidence", () => {
+    const url = "https://directory.example.net/provider/trading-signals";
+    const result = officialEvidenceUrls({
+      siteDomain: null,
+      entryUrl: url,
+      pages: [{ url, title: "Provider listing", content: "Signals and contact details" }],
+      identity: {
+        instagramUrl: null,
+        youtubeUrl: null,
+        telegramUrl: null,
+        xUrl: null,
+        linkedinUrl: null,
+        otherSocials: [],
+      },
+    });
+    expect(result).not.toContain(url);
+  });
+
+  it("does not treat a matching third-party subdomain as an official business source", () => {
+    const url = "https://verifiedsignalsco.directory.example.net/pricing";
+    expect(officialEvidenceUrls({
+      siteDomain: null,
+      entryUrl: url,
+      pages: [{ url, title: "Verified Signals Co pricing", content: "Paid signals" }],
+      identity: { instagramUrl: null, youtubeUrl: null, telegramUrl: null, xUrl: null, linkedinUrl: null, otherSocials: [] },
+      businessSourceUrls: [url],
+    })).not.toContain(url);
+  });
+
+  it.each([
+    "https://instagram.com/p/abc123/",
+    "https://youtube.com/watch?v=abc123",
+    "https://tiktok.com/@signals/video/123",
+    "https://x.com/signals/status/123",
+    "https://linkedin.com/feed/update/urn:li:activity:123",
+  ])("rejects social content page as attributable profile: %s", (url) => {
+    expect(officialEvidenceUrls({
+      siteDomain: null,
+      entryUrl: url,
+      pages: [{ url, title: "Signals", content: "Paid signals" }],
+      identity: { instagramUrl: url, youtubeUrl: url, telegramUrl: url, xUrl: url, linkedinUrl: url, otherSocials: [] },
+      businessSourceUrls: [url],
+    })).not.toContain(url);
+  });
+
+  it("accepts a fetched public profile only when it is identified as the business profile", () => {
+    const url = "https://instagram.com/verifiedsignalsco/";
+    const page = { url, title: "Verified Signals Co", content: "Paid trading signals" };
+    const identity = {
+      instagramUrl: url,
+      youtubeUrl: null,
+      telegramUrl: null,
+      xUrl: null,
+      linkedinUrl: null,
+      otherSocials: [],
+    };
+    expect(officialEvidenceUrls({ siteDomain: null, entryUrl: url, pages: [page], identity, businessSourceUrls: [url] })).toContain(url);
+    expect(officialEvidenceUrls({ siteDomain: null, entryUrl: url, pages: [page], identity: { ...identity, instagramUrl: null }, businessSourceUrls: [url] })).not.toContain(url);
   });
 });

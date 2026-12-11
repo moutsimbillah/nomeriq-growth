@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { closeDb, getDb } from "@/lib/db/client";
 import { ensureWorkspaceDefaults } from "@/lib/services/settings";
 import { defaultFolder, getFolderInbox, isInboxFolder } from "@/lib/services/inbox";
+import { addQualifiedOutreachAssessment } from "./helpers/qualified-outreach-fixture";
 import { FOLDERS } from "@/lib/services/folders";
 import { FOUNDER_STAGES, isFounderStage, setLeadStage } from "@/lib/services/stage";
 import fs from "node:fs";
@@ -37,6 +38,8 @@ async function lead(spec: {
      VALUES (gen_random_uuid(), $1, $2, $2, $3, 'official_website', true)`,
     [id, email, `https://${spec.key}.inbox.example.test`],
   );
+  if (spec.verified !== false) await addQualifiedOutreachAssessment(db, id,
+    `https://${spec.key}.inbox.example.test/signals`, `https://${spec.key}.inbox.example.test`);
   if (spec.suppression) {
     await db.query(`INSERT INTO suppressions (id, normalized_email, email, reason, prospect_id) VALUES (gen_random_uuid(), $1, $1, $2, $3)`, [email, spec.suppression, id]);
   }
@@ -100,6 +103,7 @@ afterAll(async () => {
   await db.query(`DELETE FROM conversations WHERE prospect_id = ANY($1::uuid[])`, [ids]);
   await db.query(`DELETE FROM drafts WHERE prospect_id = ANY($1::uuid[])`, [ids]);
   await db.query(`DELETE FROM suppressions WHERE prospect_id = ANY($1::uuid[])`, [ids]);
+  await db.query(`DELETE FROM prospect_assessments WHERE prospect_id = ANY($1::uuid[])`, [ids]);
   await db.query(`DELETE FROM prospect_emails WHERE prospect_id = ANY($1::uuid[])`, [ids]);
   await db.query(`DELETE FROM prospects WHERE id = ANY($1::uuid[])`, [ids]);
   await closeDb();

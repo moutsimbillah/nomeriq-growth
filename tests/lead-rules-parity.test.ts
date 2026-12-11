@@ -31,7 +31,7 @@ describe("lead rules parity", () => {
     // The version rides on every stored assessment and every agent prompt, so
     // moving it is a founder decision: changing the date here without the
     // founder's amendment is the same defect as editing the rules by hand.
-    expect(LEAD_RULES_VERSION).toBe("lead-rules-2026-11-25");
+    expect(LEAD_RULES_VERSION).toBe("lead-rules-2026-12-11");
   });
 
   it("weights product fit as the approved rubric does", () => {
@@ -55,17 +55,19 @@ describe("lead rules parity", () => {
     expect(LEAD_RULES_VERSION).toMatch(/^lead-rules-\d{4}-\d{2}-\d{2}$/);
   });
 
-  it("carries the founder's amendments in the same text the agents receive", () => {
-    // These five decisions changed the original rules; if the canonical text
-    // ever loses them, every agent silently reverts to the superseded version.
+  it("carries the founder's amendments and binary policy in the text agents receive", () => {
+    expect(LEAD_RULES_VERSION).toBe("lead-rules-2026-12-11");
     expect(LEAD_RULES_TEXT).toContain("Founder-approved amendments — 7 Nov 2026");
     expect(LEAD_RULES_TEXT).toContain("1,000 on one official Instagram or YouTube account");
     expect(LEAD_RULES_TEXT).toContain("High 70, Medium 45, Unknown 30");
     expect(LEAD_RULES_TEXT).toContain("Growth-Chat-Search");
-    expect(LEAD_RULES_TEXT).toContain("Hermes' native `web_search` for direct lead discovery");
-    // The tier model the engine relies on must be described, including the
-    // Category B record that is never emailed and never counted.
+    expect(LEAD_RULES_TEXT).toContain("Hermes' native " + String.fromCharCode(96) + "web_search" + String.fromCharCode(96) + " for direct lead discovery");
     expect(LEAD_RULES_TEXT).toContain("Category B — Alternative contact");
     expect(LEAD_RULES_TEXT).toContain("Email, no website");
+    expect(LEAD_RULES_TEXT).toContain("The business sells commercial trading signals.");
+    expect(LEAD_RULES_TEXT).toContain("The business publicly publishes a contact email");
+    expect(LEAD_RULES_TEXT).toContain("These are the only lead-quality qualification criteria");
+    expect(LEAD_RULES_TEXT).toContain("not automatically reclassified or counted");
+    expect(LEAD_RULES_TEXT).toContain("A qualified seller with no known website");
   });
 });

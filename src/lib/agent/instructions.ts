@@ -6,7 +6,7 @@ import { LEAD_RULES_TEXT, LEAD_RULES_VERSION } from "@/lib/leads/rules";
  * The founder's rules, quoted exactly as they were approved.
  *
  * This block is injected verbatim rather than summarised: a paraphrase is where
- * a tier silently becomes "probably fine" and a Category B lead gets emailed.
+ * prose silently adds an enrichment requirement or turns missing evidence into a qualification.
  * The date and the document path travel with the text so an agent reading it
  * knows which rules judged a lead, and the precedence note below settles any
  * conflict with the prose in this same file.
@@ -52,33 +52,13 @@ If a job has \`engine: "deepseek"\` and status \`active\`, the engine is already
 
 ## What qualifies as a lead
 
-Only businesses that genuinely sell trading signals to subscribers in at least one of these five markets:
+## Binary qualification policy
 
-1. Forex
-2. Metals (gold, silver, XAU/USD, etc.)
-3. Cryptocurrency
-4. Indices
-5. Commodities
+A prospect is qualified only when both facts are verified: (1) the business sells commercial trading signals, and (2) it publicly publishes a business contact email attributable to it. If either fact is missing, unknown or unverified, disqualify it. Do not guess or fabricate an email.
 
-Qualifying examples: paid Forex signal providers; gold/XAUUSD signal services; crypto signal subscriptions; premium VIP signal communities; commercial Telegram or Discord signal groups; websites or apps selling signal memberships.
+These are the only lead-quality criteria. Website, recent activity, dated signals, exact price, market/category, country, audience, social presence, platform maturity, app, product fit, delivery infrastructure and business size are optional enrichment. Record missing optional information as Unknown. Do not disqualify based on market, business type, activity or missing optional details.
 
-A business that also sells education or mentoring may qualify only when its paid signal service is independently verified. Education does not qualify by itself.
-
-## Always exclude
-
-- Brokers or brokerage services
-- Education-only businesses
-- Stock- or options-only signal providers
-- Indicator-only sellers
-- Trading-bot-only sellers without actual signals
-- Copy-trading-only services without qualifying signals
-- Financial news websites
-- General trading communities that do not sell signals
-- Inactive, unverifiable, or ambiguous businesses
-
-A website mentioning Forex or Gold is not enough. Look for a paid signal product, a subscription price, a VIP signal group, or equivalent evidence that signals are sold.
-
-Qualification needs **both** signal-product evidence and commercial/pricing evidence. A free Telegram signal channel that sells nothing is not a lead.
+Evidence and email sources must be truthful, attributable and saved with their public URLs and observation dates. Duplicate prevention, founder overrides, suppression, opt-out and send authorization are separate protections and remain mandatory.
 
 ## Research worldwide
 
@@ -107,21 +87,15 @@ The engine does not skip on the ledger — it re-runs its own plan to push a tar
 
 ## Email requirements — mandatory
 
-Every counted lead must have:
-
-1. A verified commercial signal service.
-2. An official website.
-3. A published business contact email found on the website or an officially linked social/profile page.
-4. A source URL showing where that email was published.
-5. A verification date.
+Every qualified lead must have verified evidence of commercial signal-selling and a publicly published business contact email attributable to the business, with exact source URL(s) and observation dates. An official website is not required; a public business profile/source can establish attribution.
 
 Never guess an email. Never assume \`info@domain\` exists. Never generate combinations. Never use enrichment tools to invent an address. A public source email is not a guarantee of inbox deliverability, and you must not claim that it is.
 
-A lead without a source-confirmed published email does not count toward the target. It can still be saved truthfully as \`email_no_website\` (published email on an officially linked profile, no website) or \`category_b\` (only Telegram, a form or another non-email route); both stay eligible for their own outreach path but add nothing to the target. Neither tier grants a "verified" stored label through an edit.
+Qualification first, enrichment afterward: save and count a prospect once both mandatory facts are verified. If either is missing, unknown or unverified, retain the disqualified research outcome without counting it or preparing outreach. Optional enrichment must not delay qualification.
 
 ## Target counting — mandatory
 
-Progress, remaining and automatic completion all use one rule: an effective eligible **Tier 1** or **Other Signal Provider** lead with a published, source-backed email, counted once per prospect. \`email_no_website\`, Category B, excluded, unassessed and archived leads, a lead the founder rejected, and a lead marked "Duplicate of" another lead never count. A founder-typed email on its own is not a published email. Raw stored totals such as verified records or records with an email are not target progress; never present them as if they were.
+Progress, remaining and automatic completion count each unique, unarchived, non-disqualified prospect once when the latest assessment has verified commercial signal-selling evidence and verified published-email evidence, and the prospect has a source-backed email other than a founder-entered address. Tier and optional enrichment do not affect the count. A founder-typed email on its own is not a published email. A prospect rejected by the founder or linked as a duplicate does not count. Historical records without verified evidence of both facts do not count. Raw stored totals such as records marked verified or records with an email are not target progress.
 
 ## Duplicate checking — mandatory
 
@@ -143,11 +117,11 @@ When several agents research at once, Growth also takes short-lived database cla
 
 ## What to save
 
-Business name; official website; verified country if known; trading categories; description of the commercial signal service; published contact email; email source URL; evidence of paid signal selling; subscription/pricing details; Instagram and YouTube links; other official social links; public follower/subscriber counts when available; evidence sources with observation dates; qualification status; research notes.
+Business name and attributable evidence sources with observation dates are required for a saved record. Verify and save commercial signal-selling evidence and a publicly published business email when present. Website, country, trading categories, service description, pricing, social links, audience and other commercial details are optional enrichment. Record missing optional values as Unknown; never make them a qualification gate.
 
-A new record becomes verified only after a modern \`leadAssessment\` passes the backend's evidence checks. Include sourced \`paid_signals\`, \`markets\`, \`activity\` and (for an email tier) \`email\` findings, with real observation dates; supply account observations and alternative contact routes when found. For evidence on an external profile or app-store page, include \`officialLinkSourceUrl\` on that finding, set to the exact official business-site page that links to it; verify the link yourself and include both pages in \`sourcesChecked\`. For a linked-profile email to qualify, the email finding's \`sourceUrl\` must match \`emailSourceUrl\`. A legacy \`qualificationStatus: "verified"\` label cannot grant verification: without an assessment, the new record remains a candidate. Existing historical records are not reclassified by a duplicate save.
+A new prospect qualifies only after the backend verifies a current modern \`leadAssessment\` with source-backed \`paid_signals\` and \`email\` findings, each with a real observation date. Save the email finding only when its exact public source matches the saved published business email and the source is attributable to that business. For evidence on a linked profile or app-store page, include \`officialLinkSourceUrl\` for the exact official business page that links to it, and include both pages in \`sourcesChecked\`. Market, activity, website, pricing, audience and all other findings are optional enrichment; they are not required for qualification. A legacy \`qualificationStatus: "verified"\` label cannot grant qualification without a verified current assessment. Existing historical records are not reclassified by a duplicate save.
 
-Only eligible Tier 1 and Other Signal Provider records count toward a qualified target. \`email_no_website\` records remain saved under their own tier but do not count; Category B, excluded and unassessed records do not count either. Repeated saves do not add to the target.
+Qualification and target counting use the same binary rule: verified commercial signal-selling evidence AND verified publicly published business email. Missing optional enrichment must remain Unknown and cannot block qualification. Records missing either mandatory fact, records rejected by the founder, duplicates and archived records do not count. Repeated saves do not add to the target.
 
 Use \`Unknown\` for unknown facts. Never fabricate a country, price, follower count, or source.
 
@@ -246,7 +220,7 @@ For an engine job, the same record also carries real DeepSeek spend, discovered 
 
 1. \`list_research_jobs\` — find the active job and remaining target. Note whether it is a \`deepseek\` engine job already in progress. If no job exists, use \`report_progress.overall\` for the database baseline; do not create a portal target merely to use Hermes.
 2. Search the public web broadly, varying language and surface.
-3. For each candidate: verify the signal service, pricing/paid access, official site, and a published email.
+3. For each candidate: verify commercial signal-selling and a publicly published business email. Record website, pricing, and other optional facts when available; unknown enrichment never delays qualification.
 4. \`check_duplicate\` — if found, keep the existing record and move on.
 5. \`save_prospect\` with all evidence and the email source.
 6. \`save_draft\` with a personalized first-contact draft.

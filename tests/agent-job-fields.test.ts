@@ -16,9 +16,8 @@ import { assessmentFor } from "./helpers/lead-assessment";
  * alias broke the documented acceptance harness once; an alias that pointed back at the old
  * "any verified row with an email" counting would silently restore the very loophole this work closes.
  *
- * The fixture is deliberately discriminating: one counted Tier 1/Other lead and one email-no-website
- * lead. The raw total sees both (2); target progress sees only one (1). So an alias that agreed with
- * the raw total instead of the qualified count would fail here.
+ * Both records meet the binary policy, including one email-no-website lead. Optional enrichment and
+ * tier cannot create a gap between the qualified count and the email count.
  */
 
 const KEY = {
@@ -60,7 +59,7 @@ beforeAll(async () => {
     userId: founder.id,
   })).id;
 
-  // Counts: eligible Tier 1/Other with a source-backed email and an official website.
+  // Counts any current-policy lead with both mandatory evidence facts.
   const countedKey = `jf${crypto.randomUUID().replaceAll("-", "")}`;
   const counted = await saveProspect({
     businessName: `Compat counted ${countedKey}`,
@@ -76,7 +75,7 @@ beforeAll(async () => {
     leadAssessment: assessmentFor(`https://${countedKey}.example.test`),
   });
 
-  // Saved and verified, but NOT a counted tier: a published email on an official profile, no website.
+  // A published email on an official profile qualifies without a website.
   const profileKey = `jf${crypto.randomUUID().replaceAll("-", "")}`;
   const profile = `https://instagram.com/${profileKey}`;
   const notCounted = await saveProspect({
@@ -88,15 +87,15 @@ beforeAll(async () => {
     emailSourceUrl: profile,
     emailSourceType: "official_social",
     signalDescription: "Synthetic paid Forex signals",
-    sources: [{ url: `${profile}/signals`, label: "Profile signals" }],
+    sources: [{ url: profile, label: "Profile signals" }],
     researchJobId: jobId,
     actorType: "api",
-    leadAssessment: assessmentFor(profile),
+    leadAssessment: assessmentFor(profile, { emailSourceUrl: profile }),
   });
 
   expect(counted.leadModel?.tier).toBe("other");
   expect(notCounted.leadModel?.tier).toBe("email_no_website");
-  expect(notCounted.prospect.qualificationStatus).toBe("verified"); // stored, just not counted
+  expect(notCounted.prospect.qualificationStatus).toBe("verified");
 });
 
 type JobFields = Record<string, number | string | null>;
@@ -121,14 +120,14 @@ describe("assistant job field compatibility", () => {
       const stored = (await getResearchJob(jobId))!;
 
       // Authoritative names.
-      expect(job.qualifiedTargetLeads).toBe(1);
+      expect(job.qualifiedTargetLeads).toBe(2);
       expect(job.verifiedRecordsWithEmail).toBe(2);
       // Deprecated aliases: same corrected values, present so older clients keep working.
       expect(job.newVerifiedLeads).toBe(job.qualifiedTargetLeads);
       expect(job.publishedContactEmails).toBe(job.verifiedRecordsWithEmail);
-      // The alias must NOT have revived the old "verified row with an email" count (which would be 2).
-      expect(job.newVerifiedLeads).toBe(1);
-      expect(job.newVerifiedLeads).not.toBe(job.verifiedRecordsWithEmail);
+      // Both rows meet the two mandatory evidence checks, including the website-less provider.
+      expect(job.newVerifiedLeads).toBe(2);
+      expect(job.newVerifiedLeads).toBe(job.verifiedRecordsWithEmail);
       // Parity with the service figures the UI reads.
       expect(job.qualifiedTargetLeads).toBe(stored.verifiedCount);
       expect(job.verifiedRecordsWithEmail).toBe(stored.emailCount);

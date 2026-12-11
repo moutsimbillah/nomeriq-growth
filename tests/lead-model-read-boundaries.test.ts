@@ -26,7 +26,7 @@ beforeAll(async () => {
     ids.push(saved.prospect.id);
     if (!assessed) { plainId = saved.prospect.id; continue; }
     assessedId = saved.prospect.id;
-    const fact = (area: LeadFinding["area"]): LeadFinding => ({ area, summary: `Official fixture ${area} evidence`, sourceUrl: `${url}/${area}`, observedAt: checkedAt, verdict: "present" });
+    const fact = (area: LeadFinding["area"]): LeadFinding => ({ area, summary: `Official fixture ${area} evidence`, sourceUrl: area === "email" ? `${url}/contact` : `${url}/${area}`, observedAt: checkedAt, verdict: "present" });
     await saveAudienceObservation(assessedId, { platform: "youtube", accountKey: key, accountUrl: `https://youtube.com/@${key}`, countValue: null, countState: "unknown", checkedAt, sourceUrl: `${url}/social`, officialLinkSourceUrl: `${url}/social`, provenanceKey: crypto.randomUUID() });
     await saveLeadAssessment(assessedId, { assessedAt: checkedAt, sourceKind: "research", productFit: "high", platformMaturity: "fragmented", fitReasoning: "Official evidence supports a manual delivery gap.", findings: ["paid_signals", "markets", "email", "identity", "activity", "delivery"].map(area => fact(area as LeadFinding["area"])), capabilityGaps: [fact("gap")], provenanceKey: crypto.randomUUID() });
   }
