@@ -3,6 +3,15 @@ import { domainFromUrl, normalizeHandle, normalizeWebsiteUrl } from "@/lib/utils
 /** Shared hosts identify accounts, never an entire business-owned website domain. */
 const SHARED_HOSTS = new Set(["instagram.com", "youtube.com", "youtu.be", "t.me", "telegram.me", "telegram.org", "x.com", "twitter.com", "facebook.com", "fb.com", "linkedin.com", "linktr.ee", "beacons.ai", "taplink.cc", "bio.site", "discord.com", "discord.gg", "whatsapp.com", "wa.me"]);
 const GENERIC_BUSINESS_TERMS = new Set(["signals", "signal", "trading", "forex", "crypto", "provider", "group", "official", "vip", "company", "services", "service", "trade", "market", "markets", "investment", "investments"]);
+function foldedBusinessName(value: string): string {
+  return value.normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase();
+}
+function businessNameKey(value: string): string {
+  return foldedBusinessName(value).replace(/[^a-z0-9]/g, "");
+}
+function businessNameParts(value: string): string[] {
+  return foldedBusinessName(value).split(/[^a-z0-9]+/).filter(part => part.length >= 4 && !GENERIC_BUSINESS_TERMS.has(part));
+}
 export type IdentityPlatform = "instagram" | "youtube" | "telegram" | "x";
 export interface SocialIdentity { platform: IdentityPlatform; url: string }
 export function isSharedIdentityHost(value: string): boolean {
@@ -33,10 +42,12 @@ export function isBusinessProfileForName(value: string, businessName: string): b
     const url = new URL(value);
     const host = url.hostname.toLowerCase().replace(/^www\./, "");
     const parts = url.pathname.split("/").filter(Boolean);
-    const slug = (host === "linkedin.com" ? parts[1] : parts[0])?.replace(/^@/, "").toLowerCase().replace(/[^a-z0-9]/g, "") ?? "";
+    const rawSlug = (host === "linkedin.com" ? parts[1] : parts[0])?.replace(/^@/, "") ?? "";
+    if (/%2f|%5c/i.test(rawSlug)) return false;
+    const slug = businessNameKey(decodeURIComponent(rawSlug));
     if (!slug) return false;
-    const tokens = businessName.toLowerCase().split(/[^a-z0-9]+/).filter(token => token.length >= 4 && !GENERIC_BUSINESS_TERMS.has(token));
-    const fullName = businessName.toLowerCase().replace(/[^a-z0-9]/g, "");
+    const tokens = businessNameParts(businessName);
+    const fullName = businessNameKey(businessName);
     return tokens.some(token => slug.includes(token) || token.includes(slug)) || (slug.length >= 4 && slug === fullName);
   } catch { return false; }
 }
@@ -60,9 +71,9 @@ export function isBusinessWebsiteUrl(value: string | null | undefined, businessN
     if (labels.length !== suffixLabels + 1) return false;
     domainLabel = labels[labels.length - suffixLabels - 1] ?? "";
   }
-  const normalizedDomain = domainLabel.replace(/[^a-z0-9]/g, "");
-  const nameParts = businessName.toLowerCase().split(/[^a-z0-9]+/).filter(part => part.length >= 4 && !GENERIC_BUSINESS_TERMS.has(part));
-  const fullName = businessName.toLowerCase().replace(/[^a-z0-9]/g, "");
+  const normalizedDomain = businessNameKey(domainLabel);
+  const nameParts = businessNameParts(businessName);
+  const fullName = businessNameKey(businessName);
   return Boolean(normalizedDomain && nameParts.some(part =>
     normalizedDomain.includes(part) || part.includes(normalizedDomain)
     || (Math.min(part.length, normalizedDomain.length) >= 4 && (part.startsWith(normalizedDomain) || normalizedDomain.startsWith(part))),
