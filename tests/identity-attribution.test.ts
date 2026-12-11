@@ -8,6 +8,8 @@ describe("Unicode business-name attribution", () => {
     expect(isBusinessProfileForName("https://instagram.com/fenixtradingai", "Fénix Trading AI")).toBe(true);
     expect(isBusinessProfileForName("https://instagram.com/fenixtradingai", "Fe\u0301nix Trading AI")).toBe(true);
     expect(isBusinessProfileForName("https://instagram.com/fénixtradingai", "Fénix Trading AI")).toBe(true);
+    expect(isBusinessProfileForName("https://instagram.com/fenix%2Ftradingai", "Fénix Trading AI")).toBe(false);
+    expect(isBusinessProfileForName("https://instagram.com/fenix%5Ctradingai", "Fénix Trading AI")).toBe(false);
   });
 
   it("does not attribute unrelated domains or public profiles after accent folding", () => {

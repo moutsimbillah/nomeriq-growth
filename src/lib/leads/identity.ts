@@ -43,6 +43,7 @@ export function isBusinessProfileForName(value: string, businessName: string): b
     const host = url.hostname.toLowerCase().replace(/^www\./, "");
     const parts = url.pathname.split("/").filter(Boolean);
     const rawSlug = (host === "linkedin.com" ? parts[1] : parts[0])?.replace(/^@/, "") ?? "";
+    if (/%2f|%5c/i.test(rawSlug)) return false;
     const slug = businessNameKey(decodeURIComponent(rawSlug));
     if (!slug) return false;
     const tokens = businessNameParts(businessName);
