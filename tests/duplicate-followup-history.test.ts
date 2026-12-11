@@ -7,7 +7,6 @@ import { ensureWorkspaceDefaults } from "@/lib/services/settings";
 import { sendDraft } from "@/lib/services/email-sending";
 import { markProspectDuplicate, restoreProspectDuplicate } from "@/lib/services/prospect-duplicates";
 import { readFollowUpCandidates, readFollowUpSettings, saveAgentFollowUpDrafts } from "@/lib/services/agent-followups";
-import { addQualifiedOutreachAssessment } from "./helpers/qualified-outreach-fixture";
 
 /**
  * Founder rule: a lead actively linked as a duplicate of a canonical lead is the same business, so
@@ -50,17 +49,14 @@ async function account(emailAddress?: string) {
 /** Every lead owns its identity keys: no shared domains, so only the link itself can relate them. */
 async function lead(name: string) {
   const id = crypto.randomUUID(); leads.push(id);
-  const site = `https://${id}.example.test`;
-  await db.query(`INSERT INTO prospects (id,business_name,name_key,website_url,domain_key,status,created_by_type)
-    VALUES ($1,$2,$3,$4,$5,'contacted','legacy')`, [id, name, `${marker}-${id}`, site, `${id}.example.test`]);
+  await db.query(`INSERT INTO prospects (id,business_name,name_key,status,created_by_type)
+    VALUES ($1,$2,$3,'contacted','legacy')`, [id, name, `${marker}-${id}`]);
   return id;
 }
 
 async function storeEmail(prospectId: string, email: string) {
-  const site = (await db.query<{ website_url: string }>("SELECT website_url FROM prospects WHERE id=$1", [prospectId])).rows[0]!.website_url.replace(/\/$/, "");
   await db.query(`INSERT INTO prospect_emails (id,prospect_id,email,normalized_email,source_url,source_type,is_primary)
-    VALUES (gen_random_uuid(),$1,$2,$2,$3,'official_website',true)`, [prospectId, email, `${site}/contact`]);
-  await addQualifiedOutreachAssessment(db, prospectId, `${site}/signals`, `${site}/contact`);
+    VALUES (gen_random_uuid(),$1,$2,$2,'https://source.example/contact','official_website',true)`, [prospectId, email]);
 }
 
 async function conversationFor(prospectId: string) {
@@ -205,7 +201,6 @@ afterAll(async () => {
   await db.query(`DELETE FROM messages WHERE prospect_id=ANY($1::uuid[]) OR conversation_id IN (SELECT id FROM conversations WHERE prospect_id=ANY($1::uuid[]))`, [leads]);
   await db.query(`DELETE FROM drafts WHERE prospect_id=ANY($1::uuid[])`, [leads]);
   await db.query(`DELETE FROM conversations WHERE prospect_id=ANY($1::uuid[])`, [leads]);
-  await db.query(`DELETE FROM prospect_assessments WHERE prospect_id=ANY($1::uuid[])`, [leads]);
   await db.query(`DELETE FROM prospect_emails WHERE prospect_id=ANY($1::uuid[])`, [leads]);
   await db.query(`DELETE FROM suppressions WHERE prospect_id=ANY($1::uuid[]) OR id=ANY($2::uuid[])`, [leads, suppressions]);
   await db.query(`DELETE FROM prospect_duplicate_links WHERE prospect_id=ANY($1::uuid[]) OR canonical_prospect_id=ANY($1::uuid[])`, [leads]);

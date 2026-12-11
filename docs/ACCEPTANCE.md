@@ -75,7 +75,7 @@ Test Files  8 passed (8)
 - honours the `search_prospects` filters it advertises (`jobId`, `qualification`)
 - engine-attributed leads are saved as `verified` with `actorType: "deepseek"`
 - email extraction refuses model-invented addresses
-- qualification requires only commercial trading-signal selling evidence plus a publicly published attributable business email; other facts are optional enrichment
+- evidence rules reject brokers, indicator/bot sellers, education-only and stocks-only sites
 - budget exhaustion pauses safely with progress preserved
 - cancels cleanly and reports an honest `stopReason`
 - a not-configured key fails with an actionable message instead of spending

@@ -9,7 +9,6 @@ import { ensureWorkspaceDefaults } from "@/lib/services/settings";
 import { audienceLabel, audienceValue, columnFor, getPipelineBoard, PIPELINE_COLUMNS } from "@/lib/services/pipeline";
 import { getPipelineAnalytics, weekStart } from "@/lib/services/pipeline-analytics";
 import { setLeadStage } from "@/lib/services/stage";
-import { addQualifiedOutreachAssessment } from "./helpers/qualified-outreach-fixture";
 
 /**
  * Email item 5 — the pipeline board and analytics over real rows. Every verified lead is in exactly
@@ -44,7 +43,6 @@ async function lead(key: string, status: string, msgs: Msg[] = [], extra: { supp
      VALUES (gen_random_uuid(), $1, $2, $2, $3, 'official_website', true)`,
     [id, email, `https://${key}.pipeline.example.test`],
   );
-  await addQualifiedOutreachAssessment(db, id, `https://${key}.pipeline.example.test/signals`, `https://${key}.pipeline.example.test`);
   if (extra.suppression) {
     await db.query(`INSERT INTO suppressions (id, normalized_email, email, reason, prospect_id) VALUES (gen_random_uuid(), $1, $1, $2, $3)`, [email, extra.suppression, id]);
   }
@@ -131,7 +129,6 @@ afterAll(async () => {
   await db.query(`DELETE FROM messages WHERE prospect_id = ANY($1::uuid[])`, [ids]);
   await db.query(`DELETE FROM conversations WHERE prospect_id = ANY($1::uuid[])`, [ids]);
   await db.query(`DELETE FROM drafts WHERE prospect_id = ANY($1::uuid[])`, [ids]);
-  await db.query(`DELETE FROM prospect_assessments WHERE prospect_id = ANY($1::uuid[])`, [ids]);
   await db.query(`DELETE FROM suppressions WHERE prospect_id = ANY($1::uuid[])`, [ids]);
   await db.query(`DELETE FROM prospect_emails WHERE prospect_id = ANY($1::uuid[])`, [ids]);
   await db.query(`DELETE FROM prospects WHERE id = ANY($1::uuid[])`, [ids]);

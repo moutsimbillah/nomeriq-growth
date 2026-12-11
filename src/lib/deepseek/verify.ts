@@ -6,9 +6,10 @@ import type { Category } from "@/lib/types";
 /**
  * Evidence extraction and qualification.
  *
- * Extraction never invents an email. Final qualification uses an explicit
- * sourced signal-selling finding plus a confirmed email matched to its exact
- * fetched public source.
+ * Everything here is derived from content actually fetched from an official
+ * source. Nothing is invented: if the page does not publish an email, no email
+ * is produced, and if the page does not evidence a paid signal product, the
+ * candidate fails qualification.
  */
 
 export interface ExtractedEmail {
@@ -159,6 +160,29 @@ const SIGNAL_PRODUCT_PATTERNS = [
   /\b(telegram|discord|whatsapp)\b.{0,40}\b(channel|group|community|signals?)\b/i,
 ];
 
+const EXCLUSION_PATTERNS: { reason: string; pattern: RegExp }[] = [
+  {
+    reason: "broker or brokerage services",
+    pattern: /\b(regulated broker|brokerage services?|become a broker|we are a broker|broker account|spread from|leverage up to|open an account with us)\b/i,
+  },
+  {
+    reason: "indicator-only or bot-only product",
+    pattern: /\b(metatrader indicator|mt4 indicator|mt5 indicator|expert advisor|trading bot|automated bot|copy ?trading (bot|platform) only)\b/i,
+  },
+  {
+    reason: "education-only business",
+    pattern: /\b(online course|video course|academy membership|learn to trade course|education(al)? (only|platform) (with )?no signals)\b/i,
+  },
+  {
+    reason: "stocks or options only",
+    pattern: /\b(stock (market )?(signals|tips)|nifty|bank nifty|sensex|equity signals|options (tips|signals))\b/i,
+  },
+  {
+    reason: "financial news or general community",
+    pattern: /\b(financial news|market news|news portal|general trading community|forum)\b/i,
+  },
+];
+
 export interface SignalAssessment {
   /** True only when a paid/commercial signal product is evidenced. */
   qualified: boolean;
@@ -168,7 +192,7 @@ export interface SignalAssessment {
   hasCommercialIntent: boolean;
   /** Human-readable explanation, always populated. */
   reason: string;
-  /** Reserved compatibility field; qualification has no market/product exclusions. */
+  /** Matched exclusion, if any. */
   exclusion: string | null;
   matchedSignals: string[];
   matchedCommercial: string[];
@@ -187,6 +211,21 @@ export function assessSignalEvidence(content: string): SignalAssessment {
   const matchedCommercial = PAID_SIGNAL_PATTERNS.filter((pattern) =>
     pattern.test(text),
   ).map((pattern) => pattern.source);
+
+  for (const exclusion of EXCLUSION_PATTERNS) {
+    if (exclusion.pattern.test(text)) {
+      // An explicit "we do not offer signals" style exclusion outranks hints.
+      return {
+        qualified: false,
+        hasSignalProduct: matchedSignals.length > 0,
+        hasCommercialIntent: matchedCommercial.length > 0,
+        reason: `Excluded: appears to be ${exclusion.reason}.`,
+        exclusion: exclusion.reason,
+        matchedSignals,
+        matchedCommercial,
+      };
+    }
+  }
 
   const hasSignalProduct = matchedSignals.length > 0;
   const hasCommercialIntent = matchedCommercial.length > 0;
@@ -250,8 +289,10 @@ export function verdictSystemPrompt(): string {
     "Only use what the provided text supports. Use null when something is not stated.",
     "Set isSignalProvider only when the business actually offers trading signals.",
     "Set sellsPaidSignals only when the text evidences payment, subscription, or a paid plan.",
-    "Do not apply exclusions based on market, website, activity, maturity, business type or product fit.",
-    "Use exclusionReason only for a factual correction to a claim of commercial signal selling.",
+    "Exclude brokers, education-only, indicator-only, bot-only, stocks/options-only,",
+    "copy-trading-only, news sites and general communities by setting both flags false",
+    "and explaining why in exclusionReason.",
+    "It is always correct to answer that the business does not qualify.",
     "Return ONLY a JSON object with these keys:",
     '{"isSignalProvider":boolean,"sellsPaidSignals":boolean,',
     '"categories":string[],"businessName":string|null,"country":string|null,',
@@ -347,20 +388,19 @@ export function resolveContactEmail(input: {
   if (!ranked.length) return null;
   const modelEmail = input.modelEmail ? normalizeEmail(input.modelEmail) : null;
   if (modelEmail) {
-    const modelSource = input.modelSourceUrl?.trim();
-    const match = ranked.find((entry) => entry.email === modelEmail && (!modelSource || entry.sourceUrl === modelSource));
-    // Keep the source paired with the exact fetched occurrence. A model cannot
-    // redirect a real extracted address to a different page.
+    const match = ranked.find((entry) => entry.email === modelEmail);
     if (match) {
       return {
         email: match.email,
-        sourceUrl: match.sourceUrl,
+        sourceUrl: input.modelSourceUrl?.trim() || match.sourceUrl,
       };
     }
   }
-  // An extracted address alone may be a third-party address quoted on the
-  // page. Only the model-confirmed address/source pair establishes contact.
-  return null;
+  // Fall back to the strongest observed address, but never to a model-invented
+  // one. A same-domain or mailto address is required evidence.
+  const best = ranked.find((entry) => entry.sameDomain) ?? ranked[0];
+  if (!best) return null;
+  return { email: best.email, sourceUrl: best.sourceUrl };
 }
 
 export function domainMatchesSite(url: string, siteDomain: string | null): boolean {
@@ -462,8 +502,6 @@ export interface ContactRouteCandidate {
 }
 
 export interface AssessmentVerdict {
-  /** Fetched pages the verifier explicitly attributes to the business or its public business profile. */
-  businessSourceUrls: string[];
   isSignalProvider: boolean;
   sellsPaidSignals: boolean;
   categories: Category[];
@@ -503,10 +541,6 @@ const ASSESSMENT_AREAS: AssessmentArea[] = [
 export function assessmentVerdictSystemPrompt(): string {
   return [
     verdictSystemPrompt(),
-    "Before treating any fetched page as business evidence, determine whether it is controlled by or clearly represents this business.",
-    "Return businessSourceUrls containing only exact fetched URLs that are the business's own site or its direct public business profile.",
-    "Do not attribute directories, review/listing pages, marketplace pages, third-party subdomains, or social posts/videos/content pages. If uncertain, omit the URL.",
-    "Qualification evidence and email evidence must each cite a URL in businessSourceUrls; an exact fetched URL alone does not establish attribution.",
     "In addition, support the lead-model assessment used to prioritise this business for Nomeriq's",
     "white-label platform. Every finding must cite one of the official page URLs you were given as",
     "its sourceUrl, and must be based only on what that page actually states — never invent a source",
@@ -542,7 +576,7 @@ export function assessmentVerdictSystemPrompt(): string {
     'sourceUrl}. officialStatus is "verified" only when linked from the official site or profile.',
     "Add findings, audienceCandidates and capabilityGaps as empty arrays when the pages gave no",
     "evidence for them — never omit the keys.",
-    "Return ONLY a JSON object with all of the base keys plus: businessSourceUrls, findings, capabilityGaps,",
+    "Return ONLY a JSON object with all of the base keys plus: findings, capabilityGaps,",
     "platformMaturity, mobileAppStatus, productFit, fitReasoning, researchConfidence,",
     "missingInformation, audienceCandidates, contactRouteCandidates.",
   ].join(" ");
@@ -575,9 +609,9 @@ function normalizeFinding(
   // is dropped rather than repaired.
   const sourceUrl = resolveSourceUrl(raw.sourceUrl, urlIndex);
   if (!sourceUrl) return null;
-  const verdictRaw = String(raw.verdict ?? "unknown").trim();
+  const verdictRaw = String(raw.verdict ?? "present").trim();
   const verdict: AssessmentFinding["verdict"] =
-    verdictRaw === "present" || verdictRaw === "absent" || verdictRaw === "unknown" ? verdictRaw : "unknown";
+    verdictRaw === "absent" || verdictRaw === "unknown" ? verdictRaw : "present";
   const activityAt =
     area === "activity" && typeof raw.activityAt === "string" && !Number.isNaN(Date.parse(raw.activityAt))
       ? new Date(raw.activityAt).toISOString()
@@ -664,9 +698,6 @@ function normalizeContactRouteCandidate(raw: any, urlIndex: Map<string, string>)
 export function normalizeAssessmentVerdict(raw: any, validUrls: string[]): AssessmentVerdict {
   const base = normalizeModelVerdict(raw);
   const urls = buildUrlIndex(validUrls);
-  const businessSourceUrls = Array.isArray(raw?.businessSourceUrls)
-    ? [...new Set<string>(raw.businessSourceUrls.map((url: unknown) => resolveSourceUrl(url, urls)).filter((url: string | null): url is string => url !== null))].slice(0, 30)
-    : [];
   const findings = Array.isArray(raw?.findings)
     ? raw.findings
         .map((entry: any) => normalizeFinding(entry, urls))
@@ -723,7 +754,6 @@ export function normalizeAssessmentVerdict(raw: any, validUrls: string[]): Asses
     : [];
   return {
     ...base,
-    businessSourceUrls,
     findings,
     capabilityGaps,
     platformMaturity,

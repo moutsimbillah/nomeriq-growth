@@ -12,7 +12,6 @@ import {
 } from "@/lib/utils";
 import type { ResearchCandidate, ResearchCandidateStatus } from "@/lib/types";
 import { mapResearchCandidate } from "./mappers";
-import { sharedProfileKey } from "@/lib/leads/identity";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
@@ -29,13 +28,9 @@ export const MAX_CANDIDATE_ATTEMPTS = 3;
  */
 export function candidateIdentityKey(input: {
   websiteUrl?: string | null;
-  sourceUrl?: string | null;
   businessName?: string | null;
 }): string | null {
-  const identityUrl = input.websiteUrl ?? input.sourceUrl;
-  const domain = domainFromUrl(identityUrl);
-  const profile = sharedProfileKey(identityUrl);
-  if (profile) return `profile:${profile}`;
+  const domain = domainFromUrl(input.websiteUrl);
   if (domain) return `domain:${domain}`;
   const name = input.businessName?.trim();
   if (!name) return null;
@@ -114,7 +109,6 @@ export async function recordDiscoveredCandidates(
   for (const candidate of candidates) {
     const identityKey = candidateIdentityKey({
       websiteUrl: candidate.websiteUrl,
-      sourceUrl: candidate.sourceUrl,
       businessName: candidate.businessName,
     });
     if (!identityKey) continue;

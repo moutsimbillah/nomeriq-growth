@@ -6,7 +6,6 @@ import { ensureWorkspaceDefaults } from "@/lib/services/settings";
 import { getPipelineBoard, getPipelineCards, listMarkets } from "@/lib/services/pipeline";
 import { getPipelineAnalytics } from "@/lib/services/pipeline-analytics";
 import type { Category } from "@/lib/types";
-import { addQualifiedOutreachAssessment } from "./helpers/qualified-outreach-fixture";
 
 const PREFIX = "pipeline-regression";
 const POP = `${PREFIX}-eligibility`;
@@ -43,16 +42,6 @@ async function lead(key: string, options: Seed = {}) {
       JSON.stringify(options.categories ?? ["forex"]), options.account === undefined ? accountIds[0] : options.account,
       options.agent ?? "claude", options.archived ? ago(1) : null],
   );
-  if ((options.qualification ?? "verified") === "verified") {
-    const email = `contact@${id}.example.test`;
-    const sourceUrl = `https://${id}.example.test/contact`;
-    await db.query(
-      `INSERT INTO prospect_emails (id, prospect_id, email, normalized_email, source_url, source_type)
-       VALUES (gen_random_uuid(), $1, $2, lower($2), $3, 'public_profile')`,
-      [id, email, sourceUrl],
-    );
-    await addQualifiedOutreachAssessment(db, id, `https://${id}.example.test/signals`, sourceUrl);
-  }
   return id;
 }
 
@@ -207,8 +196,6 @@ beforeAll(async () => {
 
 afterAll(async () => {
   const db = await getDb();
-  await db.query(`DELETE FROM prospect_assessments WHERE prospect_id = ANY($1::uuid[])`, [ids]);
-  await db.query(`DELETE FROM prospect_emails WHERE prospect_id = ANY($1::uuid[])`, [ids]);
   await db.query(`DELETE FROM audit_log WHERE actor_id = $1 OR (entity_type = 'prospect' AND entity_id = ANY($2::text[]))`, [userId, ids]);
   await db.query(`DELETE FROM email_bounces WHERE diagnostic = $1`, [PREFIX]);
   await db.query(`DELETE FROM outbound_sends WHERE prospect_id = ANY($1::uuid[])`, [ids]);

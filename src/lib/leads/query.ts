@@ -53,13 +53,12 @@ export function leadModelConditions(filters: Pick<LeadFilters,"tier"|"productFit
   const bind=(value:unknown)=>{params.push(value);return `$${params.length}`;};
   if(filters.tier==="unassessed")conditions.push("lm.tier IS NULL");
   else if(filters.tier)conditions.push(`lm.tier=${bind(filters.tier)}`);
+  if(filters.tier!=="excluded")conditions.push("lm.tier IS DISTINCT FROM 'excluded'");
   if(filters.productFit)conditions.push(`lm.fit=${bind(filters.productFit)}`);
   if(filters.minPriority!==undefined)conditions.push(`lm.priority>=${bind(filters.minPriority)}`);
   if(filters.audience==="unknown")conditions.push("lm.audience IS NULL");
   else if(filters.audience!==undefined)conditions.push(`lm.audience>=${bind(filters.audience)}`);
-  return conditions.length
-    ? `EXISTS (SELECT 1 FROM (${projection}) lm WHERE ${conditions.join(" AND ")})`
-    : "TRUE";
+  return `EXISTS (SELECT 1 FROM (${projection}) lm WHERE ${conditions.join(" AND ")})`;
 }
 export function leadPriorityOrderSql(): string {
   return `(SELECT priority FROM (${projection}) lm) DESC NULLS LAST,

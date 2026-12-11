@@ -158,8 +158,7 @@ it("a full registry-driven custom research tick discovers, verifies and saves a 
   const source = await provider("custom", { baseUrl: "https://source.fixture.test", kinds: "both", searchPath: "/v1/search", fetchPath: "/v1/scrape" });
   await assign(chat, source);
   const id = await job();
-  const domain = `synthetic-forex-signals-${crypto.randomUUID()}.example.com`;
-  const site = qualifyingSite({ domain, businessName: "Synthetic Forex Signals", email: `desk@${domain}` });
+  const site = qualifyingSite({ domain: `unknown-${crypto.randomUUID()}.example.com`, businessName: "Synthetic Forex Signals", email: `desk@unknown-fixture.example.com` });
   const { provider: fake } = createFakeProvider({ sites: [site] });
   const db = await getDb();
   const before = await db.query<{ n: number }>("SELECT count(*)::int AS n FROM outbound_sends");

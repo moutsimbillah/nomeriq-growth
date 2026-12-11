@@ -8,20 +8,18 @@ import { recordOfferRejection, latestOfferRejection } from "@/lib/services/lead-
 import { listFollowUpCandidates } from "@/lib/services/followups";
 import { sendDraft } from "@/lib/services/email-sending";
 import { getRecipientPolicy } from "@/lib/services/recipient-policy";
-import { assessmentFor } from "./helpers/lead-assessment";
-import { addQualifiedOutreachAssessment } from "./helpers/qualified-outreach-fixture";
 
 const ids: string[] = [];
 beforeAll(ensureWorkspaceDefaults);
 afterAll(async () => {
   const db=await getDb();
-  for(const table of ["outbound_sends","prospect_rejection_recommendations","suppressions","messages","conversations","drafts","prospect_assessments","prospect_emails","prospect_sources","prospect_aliases"]) await db.query(`DELETE FROM ${table} WHERE prospect_id=ANY($1::uuid[])`,[ids]);
+  for(const table of ["outbound_sends","prospect_rejection_recommendations","suppressions","messages","conversations","drafts","prospect_emails","prospect_sources","prospect_aliases"]) await db.query(`DELETE FROM ${table} WHERE prospect_id=ANY($1::uuid[])`,[ids]);
   await db.query("DELETE FROM audit_log WHERE entity_type='prospect' AND entity_id=ANY($1::text[])",[ids]);
   await db.query("DELETE FROM prospects WHERE id=ANY($1::uuid[])",[ids]); await closeDb();
 });
 async function fixture(body: string) {
   const key=crypto.randomUUID().replaceAll("-",""); const email=`owner@${key}.example.test`;
-  const saved=await saveProspect({ businessName:`Rejection fixture ${key}`,websiteUrl:`https://${key}.example.test`,categories:["crypto"],qualificationStatus:"candidate",email,emailSourceUrl:`https://${key}.example.test/contact`,actorType:"seed",leadAssessment:assessmentFor(`https://${key}.example.test`,{emailSourceUrl:`https://${key}.example.test/contact`}) });
+  const saved=await saveProspect({ businessName:`Rejection fixture ${key}`,websiteUrl:`https://${key}.example.test`,categories:["crypto"],qualificationStatus:"candidate",email,emailSourceUrl:`https://${key}.example.test/contact`,actorType:"seed" });
   const id=saved.prospect.id; ids.push(id); const db=await getDb();
   await db.query("UPDATE prospects SET status='contacted',founder_notes='Preserve founder note' WHERE id=$1",[id]);
   const conversationId=crypto.randomUUID(),messageId=crypto.randomUUID(),draftId=crypto.randomUUID(),firstContactDraftId=crypto.randomUUID(); const receivedAt=new Date().toISOString();
@@ -146,7 +144,6 @@ it("the review flag is inert: it neither cancels queued follow-ups nor blocks a 
   const when=new Date(Date.now()-20*86400000).toISOString();
   await db.query("INSERT INTO prospects (id,business_name,name_key,status,created_by_type) VALUES ($1,$2,$3,'contacted','legacy')",[id,`Review flag fixture ${id}`,`review-flag-${id}`]);
   await db.query("INSERT INTO prospect_emails (id,prospect_id,email,normalized_email,source_url,source_type,is_primary) VALUES (gen_random_uuid(),$1,$2,$2,$3,'official_website',true)",[id,email,`https://${id}.example.test`]);
-  await addQualifiedOutreachAssessment(db, id, `https://${id}.example.test/signals`, `https://${id}.example.test`);
   await db.query("INSERT INTO conversations (id,prospect_id,subject,last_outbound_at) VALUES ($1,$2,'Original',$3)",[conversationId,id,when]);
   const draftId=crypto.randomUUID();
   await db.query("INSERT INTO drafts (id,prospect_id,kind,sequence,status,subject,body,recipient_email) VALUES ($1,$2,'first_contact',0,'approved','Hello','A complete hand-written message.',$3)",[draftId,id,email]);

@@ -6,7 +6,6 @@ import { saveAgentFollowUpDrafts, type AgentFollowUpDraftInput } from "@/lib/ser
 import { listFollowUpCandidates, prepareFollowUpDraftOutcome } from "@/lib/services/followups";
 import { generateFollowUp } from "@/lib/ai/writer";
 import { draftProvenance } from "@/lib/ai/provenance";
-import { addQualifiedOutreachAssessment } from "./helpers/qualified-outreach-fixture";
 
 vi.mock("@/lib/ai/writer", () => ({ generateFollowUp: vi.fn() }));
 const actor = { actorType: "chatgpt" as const, actorKeyId: `oauth:${crypto.randomUUID()}`,
@@ -32,7 +31,6 @@ async function seed(): Promise<{id:string; conversationId:string; email:string}>
     VALUES ($1,'Agent follow-up fixture',$2,'contacted','legacy')`,[id,`${marker}-${id}`]);
   await db.query(`INSERT INTO prospect_emails (id,prospect_id,email,normalized_email,source_url,source_type,is_primary)
     VALUES (gen_random_uuid(),$1,$2,$2,$3,'official_website',true)`,[id,email,`https://${id}.example.test`]);
-  await addQualifiedOutreachAssessment(db, id, `https://${id}.example.test/signals`, `https://${id}.example.test`);
   await db.query(`INSERT INTO conversations (id,prospect_id,subject,last_outbound_at) VALUES ($1,$2,'Original',$3)`,[conversationId,id,daysAgo(20)]);
   await db.query(`INSERT INTO drafts (id,prospect_id,kind,sequence,status,subject,body,recipient_email,created_by_type,sent_at,created_at)
     VALUES (gen_random_uuid(),$1,'first_contact',0,'sent','Original','Original message',$2,'legacy',$3,$3)`,[id,email,daysAgo(20)]);
@@ -53,7 +51,6 @@ async function cleanOwnRows() {
   await db.query(`DELETE FROM messages WHERE prospect_id=ANY($1::uuid[]) OR conversation_id IN (SELECT id FROM conversations WHERE prospect_id=ANY($1::uuid[]))`,[leads]);
   await db.query(`DELETE FROM drafts WHERE prospect_id=ANY($1::uuid[])`,[leads]);
   await db.query(`DELETE FROM conversations WHERE prospect_id=ANY($1::uuid[])`,[leads]);
-  await db.query(`DELETE FROM prospect_assessments WHERE prospect_id=ANY($1::uuid[])`,[leads]);
   await db.query(`DELETE FROM prospect_emails WHERE prospect_id=ANY($1::uuid[])`,[leads]);
   await db.query(`DELETE FROM prospects WHERE id=ANY($1::uuid[])`,[leads]);
   await db.query(`DELETE FROM suppressions WHERE id=ANY($1::uuid[])`,[suppressions]);

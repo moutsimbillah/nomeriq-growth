@@ -5,7 +5,6 @@ import { getRecipientPolicy, getRecipientPoliciesBatch } from "@/lib/services/re
 import { getLeadOutreachBlock, getLeadOutreachBlocksBatch } from "@/lib/services/lead-outreach-guard";
 import { readFollowUpCandidates } from "@/lib/services/agent-followups";
 import { ensureWorkspaceDefaults } from "@/lib/services/settings";
-import { LEAD_RULES_VERSION } from "@/lib/leads/model";
 
 /**
  * The batch recipient-policy/outreach-block readers exist only to replace a per-lead query loop
@@ -29,8 +28,8 @@ async function makeLead(opts: {
   const email = opts.email ?? `${id}@${domain}`;
   leads.push(id);
   await db.query(
-    `INSERT INTO prospects (id, business_name, name_key, domain_key, do_not_contact, archived_at, created_by_type, qualification_status)
-     VALUES ($1::uuid, 'Batch fixture', $2, $2, $3, $4, 'founder', 'verified')`,
+    `INSERT INTO prospects (id, business_name, name_key, domain_key, do_not_contact, archived_at, created_by_type)
+     VALUES ($1::uuid, 'Batch fixture', $2, $2, $3, $4, 'founder')`,
     [id, `${marker}-${id}`, Boolean(opts.doNotContact), opts.archived ? new Date().toISOString() : null],
   );
   await db.query(
@@ -64,15 +63,11 @@ async function suppress(email: string, reason: string, prospectId: string | null
 }
 
 async function assess(prospectId: string, fields: { tier?: string | null; eligibility?: string; exclusionReason?: string }) {
-  const findings = fields.eligibility === "eligible" ? [
-    { area: "paid_signals", summary: "Verified commercial signal service", sourceUrl: `https://${prospectId}.batch.test`, verdict: "present" },
-    { area: "email", summary: "Published business email", sourceUrl: `https://${prospectId}.batch.test`, verdict: "present" },
-  ] : [];
   await db.query(
     `INSERT INTO prospect_assessments
-       (id, prospect_id, rules_version, assessed_at, source_kind, eligibility, tier, exclusion_reason, findings, provenance_key)
-     VALUES ($1, $2, $3, now(), 'founder', $4, $5, $6, $7::jsonb, $8)`,
-    [crypto.randomUUID(), prospectId, LEAD_RULES_VERSION, fields.eligibility ?? "unknown", fields.tier ?? null, fields.exclusionReason ?? null, JSON.stringify(findings), `assess:${crypto.randomUUID()}`],
+       (id, prospect_id, rules_version, assessed_at, source_kind, eligibility, tier, exclusion_reason, provenance_key)
+     VALUES ($1, $2, 'test', now(), 'founder', $3, $4, $5, $6)`,
+    [crypto.randomUUID(), prospectId, fields.eligibility ?? "unknown", fields.tier ?? null, fields.exclusionReason ?? null, `assess:${crypto.randomUUID()}`],
   );
 }
 async function override(prospectId: string, fieldName: string, decision: "set" | "clear", value: unknown) {
@@ -163,10 +158,10 @@ describe("batched outreach block matches the single-lead reader", () => {
     const ids = [categoryB.id, excluded.id, unqualified.id, unassessed.id];
     const batch = await getLeadOutreachBlocksBatch(ids, db);
     for (const id of ids) expect(batch.get(id) ?? null).toEqual(await getLeadOutreachBlock(id, db));
-    expect(batch.get(categoryB.id) ?? null).toBeNull(); // tier never gates the binary evidence pair
+    expect(batch.get(categoryB.id)?.code).toBe("alternative_contact_only");
     expect(batch.get(excluded.id)?.code).toBe("excluded_lead");
     expect(batch.get(unqualified.id)?.code).toBe("unqualified_lead");
-    expect(batch.get(unassessed.id)?.code).toBe("unqualified_lead");
+    expect(batch.get(unassessed.id) ?? null).toBeNull();
   });
 
   it("agrees when a founder override clears an excluded tier back to the assessment's own value", async () => {
@@ -192,7 +187,7 @@ describe("batched outreach block matches the single-lead reader", () => {
     const batch = await getLeadOutreachBlocksBatch(ids, db);
     for (const id of ids) expect(batch.get(id) ?? null).toEqual(await getLeadOutreachBlock(id, db));
     expect(batch.get(eligibilityExcluded.id)?.code).toBe("excluded_lead");
-    expect(batch.get(tierExcluded.id) ?? null).toBeNull(); // tier overrides are classification only
+    expect(batch.get(tierExcluded.id)?.code).toBe("excluded_lead");
   });
 
   it("agrees when an override exists on a lead with no assessment row at all", async () => {
@@ -202,8 +197,8 @@ describe("batched outreach block matches the single-lead reader", () => {
     const ids = [noAssessment.id, plain.id];
     const batch = await getLeadOutreachBlocksBatch(ids, db);
     for (const id of ids) expect(batch.get(id) ?? null).toEqual(await getLeadOutreachBlock(id, db));
-    expect(batch.get(noAssessment.id)?.code).toBe("unqualified_lead");
-    expect(batch.get(plain.id)?.code).toBe("unqualified_lead");
+    expect(batch.get(noAssessment.id)?.code).toBe("alternative_contact_only");
+    expect(batch.get(plain.id) ?? null).toBeNull();
   });
 
   it("agrees when assessments or overrides tie on their ordering timestamps", async () => {
@@ -247,7 +242,6 @@ describe("follow-up candidate scan no longer scales per row", () => {
     const daysAgo = (n: number) => new Date(Date.now() - n * 86400000).toISOString();
     async function dueLead() {
       const lead = await makeLead();
-      await assess(lead.id, { tier: "other", eligibility: "eligible" });
       await db.query(`UPDATE conversations SET last_outbound_at = $1 WHERE prospect_id = $2`, [daysAgo(20), lead.id]);
       await db.query(`UPDATE messages SET sent_at = $1 WHERE prospect_id = $2`, [daysAgo(20), lead.id]);
       return lead;

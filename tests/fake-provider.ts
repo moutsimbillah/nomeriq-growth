@@ -15,10 +15,6 @@ import type { Category } from "@/lib/types";
 
 export interface FakeSite {
   domain: string;
-  /** Optional public business profile URL used to exercise website-less discovery. */
-  candidateUrl?: string;
-  /** Lets tests model the verifier refusing attribution of a fetched discovery page. */
-  attributableBusinessSources?: boolean;
   businessName: string;
   /** Pages keyed by path, e.g. "/" and "/contact". */
   pages: Record<string, string>;
@@ -139,7 +135,7 @@ export function createFakeProvider(options: FakeProviderOptions): {
         .slice(0, input.count)
         .map((site) => ({
           title: site.businessName,
-          url: site.candidateUrl ?? `https://${site.domain}/`,
+          url: `https://${site.domain}/`,
           snippet: `${site.businessName} trading signals`,
           summary: `${site.businessName} offers trading signals.`,
           content: "",
@@ -206,10 +202,7 @@ export function createFakeProvider(options: FakeProviderOptions): {
       }
       // Identify which candidate the prompt concerns from its website line.
       const urlMatch = input.user.match(/Official website:\s*(\S+)/);
-      const nameMatch = input.user.match(/Candidate business name \(may be unreliable\):\s*(.+)/);
-      const site = (urlMatch && urlMatch[1] !== "unknown" ? siteForUrl(urlMatch[1]) : null)
-        ?? options.sites.find(candidate => candidate.businessName === nameMatch?.[1]?.trim())
-        ?? null;
+      const site = urlMatch ? siteForUrl(urlMatch[1]) : null;
       if (!site) {
         return {
           data: {
@@ -226,7 +219,6 @@ export function createFakeProvider(options: FakeProviderOptions): {
             exclusionReason: "Unknown business.",
             confidence: 0,
             observation: null,
-        businessSourceUrls: [],
           } as T,
           usage: usage(),
         };
@@ -238,10 +230,10 @@ export function createFakeProvider(options: FakeProviderOptions): {
       // the fake must answer in that shape — including the per-area findings and
       // the audience/contact-route candidates whose sourceUrl the engine only
       // accepts when it is a page that was actually fetched.
-      const on = (path: string) => site.candidateUrl ? site.candidateUrl : `https://${site.domain}${path}`;
+      const on = (path: string) => `https://${site.domain}${path}`;
       const findings = qualifies
         ? [
-            { area: "paid_signals", summary: "Public source verifies the commercial signal subscription.", sourceUrl: on("/pricing"), verdict: "present" },
+            { area: "paid_signals", summary: "Pricing page lists a paid subscription plan.", sourceUrl: on("/pricing"), verdict: "present" },
             { area: "markets", summary: `Markets listed by ${site.businessName}.`, sourceUrl: on("/"), verdict: "present" },
             // Only the model's email finding, not the saved address itself, depends
             // on a real published email — Category B businesses publish none.
@@ -256,7 +248,6 @@ export function createFakeProvider(options: FakeProviderOptions): {
             { area: "identity", summary: "Site describes a brokerage service.", sourceUrl: on("/"), verdict: "present" },
           ];
       const data = {
-        businessSourceUrls: site.attributableBusinessSources === false ? [] : [on("/"), on("/pricing"), on(emailPath)],
         isSignalProvider: qualifies,
         sellsPaidSignals: qualifies,
         categories: site.categories ?? ["forex"],
@@ -272,7 +263,7 @@ export function createFakeProvider(options: FakeProviderOptions): {
           ? `Official pages show a paid signals subscription for ${site.businessName}.`
           : null,
         contactEmail: email,
-        emailSourceUrl: email ? on(emailPath) : null,
+        emailSourceUrl: email ? on("/contact") : null,
         exclusionReason: qualifies ? null : (site.exclusionReason ?? "Excluded business type."),
         confidence: 0.9,
         observation: qualifies

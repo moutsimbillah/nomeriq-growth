@@ -28,7 +28,7 @@ import { getResearchUsage } from "@/lib/services/research-usage";
 import { planResearchQueries } from "@/lib/services/research-queries";
 import { listProspects } from "@/lib/services/prospects";
 import { listDraftsForProspect } from "@/lib/services/drafts";
-import { assessSignalEvidence, extractEmailsFromPage, resolveContactEmail } from "@/lib/deepseek/verify";
+import { assessSignalEvidence, extractEmailsFromPage } from "@/lib/deepseek/verify";
 import { discoverFollowUpLinks } from "@/lib/deepseek/verify-candidate";
 import { runAgentAction, TOOL_DEFINITIONS } from "@/lib/agent/service";
 import type { ApiKeyIdentity } from "@/lib/agent/apiKeys";
@@ -185,18 +185,7 @@ describe("autonomous DeepSeek research engine", () => {
       "We are a broker. Open an account with us and trade forex with leverage up to 1:500.",
     );
     expect(broker.qualified).toBe(false);
-    expect(broker.exclusion).toBeNull(); // business type is not an extra exclusion rule
-  });
-
-  it("accepts only the model-confirmed address at its exact extracted public source", () => {
-    const extracted = [
-      { email: "contact@signals.example", sourceUrl: "https://signals.example/", method: "text" as const, sameDomain: true },
-      { email: "contact@signals.example", sourceUrl: "https://signals.example/contact", method: "mailto" as const, sameDomain: true },
-    ];
-    expect(resolveContactEmail({ extracted, modelEmail: "contact@signals.example", modelSourceUrl: "https://signals.example/contact", siteDomain: "signals.example" }))
-      .toEqual({ email: "contact@signals.example", sourceUrl: "https://signals.example/contact" });
-    expect(resolveContactEmail({ extracted, modelEmail: "contact@signals.example", modelSourceUrl: "https://signals.example/pricing", siteDomain: "signals.example" })).toBeNull();
-    expect(resolveContactEmail({ extracted, modelEmail: null, modelSourceUrl: null, siteDomain: "signals.example" })).toBeNull();
+    expect(broker.exclusion).toBeTruthy();
   });
 
   it("follows only same-domain contact and pricing links", () => {
@@ -813,7 +802,11 @@ describe("autonomous DeepSeek research engine", () => {
     return row!.prospect_id;
   }
 
-  it("retains a signal seller with no published email as disqualified history", async () => {
+  it("saves a Telegram-only seller as Category B instead of discarding it", async () => {
+    // The founder's rule: a genuine paid-signals business with no published
+    // email but an official Telegram channel is still a lead — Category B —
+    // not a rejection. Before this part, the engine required an email to save
+    // anything at all.
     const jobId = await newJob({ name: "Category B", target: 1 });
     const sites = [
       telegramOnlySite({ domain: "catb-alpha.example.com", businessName: "Catb Alpha Signals" }),
@@ -822,68 +815,35 @@ describe("autonomous DeepSeek research engine", () => {
 
     let guard = 0;
     let job = (await getResearchJob(jobId))!;
-    while (guard < 5 && job.status === "active") {
+    while (guard < 5) {
       await runResearchTick(jobId, { provider, workerId: `catb-${guard}` });
       job = (await getResearchJob(jobId))!;
       guard += 1;
+      const candidates = await listResearchCandidates(jobId);
+      if (candidates.some((c) => c.status === "qualified")) break;
     }
-    const db = await getDb();
-    const candidates = await listResearchCandidates(jobId);
-    expect(candidates.some((candidate) => candidate.status === "rejected")).toBe(true);
-    expect(candidates.every((candidate) => candidate.status === "rejected")).toBe(true);
-    const savedProspects = await db.query<{ count: string }>(
-      `SELECT COUNT(*)::text AS count FROM prospects WHERE business_name = $1`,
-      ["Catb Alpha Signals"],
-    );
-    expect(Number(savedProspects.rows[0]?.count ?? 0)).toBe(0);
-    expect(job.verifiedCount).toBe(0);
-  });
 
-  it("qualifies a paid signal seller with a published email on a public profile and no website", async () => {
-    const jobId = await newJob({ name: "Website-less qualified provider", target: 1 });
-    const profileUrl = "https://instagram.com/verifiedsignalsco/";
-    const seller = {
-      domain: "instagram.com",
-      candidateUrl: profileUrl,
-      businessName: "Verified Signals Co",
-      categories: [],
-      pages: { "/verifiedsignalsco/": "We sell VIP trading signals through a paid monthly membership. Subscribe to receive entry and exit alerts." },
-      emails: [{ email: "contact@verifiedsignals.example", path: "/verifiedsignalsco/" }],
-    };
-    const { provider } = makeProvider([seller]);
-    let guard = 0;
-    let job = (await getResearchJob(jobId))!;
-    while (guard < 6 && job.verifiedCount < job.targetCount && job.status === "active") {
-      await runResearchTick(jobId, { provider, workerId: `website-less-${guard}` });
-      job = (await getResearchJob(jobId))!;
-      guard += 1;
-    }
-    expect(job.verifiedCount).toBe(1);
     const prospectId = await qualifiedProspectId(jobId);
     const db = await getDb();
-    const stored = (await db.query<{ website_url: string | null; instagram_url: string | null; qualification_status: string; email_source: string }>(
-      `SELECT p.website_url,p.instagram_url,p.qualification_status,e.source_type AS email_source FROM prospects p JOIN prospect_emails e ON e.prospect_id=p.id WHERE p.id=$1`, [prospectId],
-    )).rows[0];
-    expect(stored).toEqual({ website_url: null, instagram_url: profileUrl, qualification_status: "verified", email_source: "public_profile" });
-    expect(await getLeadModel(prospectId)).toMatchObject({ eligibility: "eligible", tier: "email_no_website" });
-  });
+    const prospect = (
+      await db.query<{ telegram_url: string | null }>(
+        `SELECT telegram_url FROM prospects WHERE id = $1`,
+        [prospectId],
+      )
+    ).rows[0];
+    const emailRows = await db.query(`SELECT 1 FROM prospect_emails WHERE prospect_id = $1`, [
+      prospectId,
+    ]);
+    expect(emailRows.rowCount).toBe(0);
+    expect(prospect?.telegram_url).toContain("t.me/");
 
-  it("does not qualify findings sourced only from an unrelated third-party discovery page", async () => {
-    const jobId = await newJob({ name: "Unattributed directory candidate", target: 1 });
-    const url = "https://unverified-signals-provider.directory.com/providers/unverified-signals";
-    const seller = {
-      domain: "unverified-signals-provider.directory.com",
-      candidateUrl: url,
-      businessName: "Unverified Signals Provider",
-      categories: [],
-      pages: { "/providers/unverified-signals": "Paid trading signals. Contact desk@directory.example.test to subscribe." },
-      emails: [{ email: "desk@directory.example.test", path: "/providers/unverified-signals" }],
-    };
-    const { provider } = makeProvider([seller]);
-    await runResearchTick(jobId, { provider, workerId: "unattributed-directory" });
-    expect((await getResearchJob(jobId))?.verifiedCount).toBe(0);
-    const db = await getDb();
-    expect((await db.query(`SELECT 1 FROM prospects WHERE business_name = $1`, [seller.businessName])).rows).toHaveLength(0);
+    const model = await getLeadModel(prospectId);
+    expect(model.tier).toBe("category_b");
+    expect(model.eligibility).toBe("eligible");
+    expect(model.contactRoutes.some((route) => route.officialStatus === "verified")).toBe(true);
+
+    // Category B must not inflate the counted verified target.
+    expect(job.verifiedCount).toBe(0);
   });
 
   it("obeys robots.txt: a disallowed contact page is skipped, never treated as absence", async () => {

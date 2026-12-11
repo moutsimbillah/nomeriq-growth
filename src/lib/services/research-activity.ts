@@ -84,7 +84,7 @@ function describeEvent(row: any): ResearchActivityItem {
         title: "Target reached — research complete.",
         detail:
           detail.verifiedCount !== undefined
-            ? `${detail.verifiedCount} of ${detail.target} qualified leads (both mandatory facts verified).`
+            ? `${detail.verifiedCount} of ${detail.target} counted leads (eligible Tier 1 / Other).`
             : null,
       };
     case "job_cancelled":

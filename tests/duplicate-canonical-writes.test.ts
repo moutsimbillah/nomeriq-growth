@@ -16,7 +16,6 @@ import { markProspectDuplicate } from "@/lib/services/prospect-duplicates";
 import { approveDraft, saveDraft } from "@/lib/services/drafts";
 import { decideMessageLink } from "@/lib/services/message-linking";
 import { scanProspectDuplicates } from "@/lib/services/duplicate-audit";
-import { assessmentFor } from "./helpers/lead-assessment";
 
 /**
  * Reviewer blocker: a founder-linked duplicate must not block the canonical (kept) lead's new
@@ -100,7 +99,7 @@ beforeAll(async () => {
     `INSERT INTO users (id, email, normalized_email, name, password_hash, role) VALUES ($1, $2, $2, 'Canonical writes', $3, 'founder')`,
     [founder.id, `canonical-${KEY}@users.test.invalid`, hashPassword(crypto.randomUUID())],
   );
-  const c = await seed({ businessName: `Canon Keep ${KEY}`, websiteUrl: `https://${DOMAIN}`, email: `public@${DOMAIN}`, emailSourceUrl: `https://${DOMAIN}/contact`, leadAssessment: assessmentFor(`https://${DOMAIN}`, { emailSourceUrl: `https://${DOMAIN}/contact` }) });
+  const c = await seed({ businessName: `Canon Keep ${KEY}`, websiteUrl: `https://${DOMAIN}` });
   const x = await seed({ businessName: `Canon Copy ${KEY}`, websiteUrl: `https://copy-${KEY}.test` });
   const u = await seed({ businessName: `Unrelated Lead ${KEY}`, websiteUrl: `https://unrelated-${KEY}.test` });
   expect([c.created, x.created, u.created]).toEqual([true, true, true]);
@@ -121,7 +120,6 @@ beforeAll(async () => {
 
 afterAll(async () => {
   const db = await getDb();
-  await db.query("DELETE FROM prospect_assessments WHERE prospect_id = ANY($1::uuid[])", [prospectIds]);
   await db.query("DELETE FROM audit_log WHERE entity_id = ANY($1::text[]) OR entity_id = ANY($2::text[])", [prospectIds, messageIds]);
   await db.query("DELETE FROM prospect_duplicate_links WHERE prospect_id = ANY($1::uuid[]) OR canonical_prospect_id = ANY($1::uuid[])", [prospectIds]);
   await db.query("DELETE FROM messages WHERE id = ANY($1::uuid[])", [messageIds]);

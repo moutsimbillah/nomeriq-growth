@@ -4,20 +4,17 @@ import { getRecipientPolicy, setReplyRecipient, isRealProspectMessage } from '@/
 import { AppError } from '@/lib/utils';
 import * as session from '@/lib/auth/session';
 import { GET, POST } from '@/app/api/leads/[id]/reply-recipient/route';
-import { addQualifiedOutreachAssessment } from './helpers/qualified-outreach-fixture';
 
 const leads: string[] = [];
 const addresses: string[] = [];
 async function fixture() {
   const db = await getDb(); const id = crypto.randomUUID(); leads.push(id);
-  const website = `https://${id}.policy.test`;
-  await db.query(`INSERT INTO prospects (id, business_name, name_key, domain_key, website_url, created_by_type) VALUES ($1::uuid, 'Policy fixture', $1::text, $1::text, $2, 'founder')`, [id, website]);
+  await db.query(`INSERT INTO prospects (id, business_name, name_key, domain_key, created_by_type) VALUES ($1::uuid, 'Policy fixture', $1::text, $1::text, 'founder')`, [id]);
   const emailIds = [crypto.randomUUID(), crypto.randomUUID()];
   // A distinct business domain per fixture lead: different leads may not share a business email domain.
   const emails = [`first-${id}@${id}.policy.test`, `latest-${id}@${id}.policy.test`]; addresses.push(...emails);
   for (let n = 0; n < 2; n++) await db.query(`INSERT INTO prospect_emails (id, prospect_id, email, normalized_email, source_url, source_type, is_primary)
-    VALUES ($1, $2, $3, $3, $5, 'official_website', $4)`, [emailIds[n], id, emails[n], n === 0, `${website}/contact`]);
-  await addQualifiedOutreachAssessment(db, id, `${website}/signals`, `${website}/contact`);
+    VALUES ($1, $2, $3, $3, $5, 'official_website', $4)`, [emailIds[n], id, emails[n], n === 0, `https://${id}.policy.test`]);
   const conversationId = crypto.randomUUID();
   await db.query(`INSERT INTO conversations (id, prospect_id, subject) VALUES ($1, $2, 'Policy')`, [conversationId, id]);
   await db.query(`INSERT INTO messages (id, conversation_id, prospect_id, direction, from_email, to_emails, sent_at)
@@ -37,7 +34,6 @@ afterAll(async () => {
   await db.query(`DELETE FROM suppressions WHERE normalized_email = ANY($1::text[])`, [addresses]);
   await db.query(`DELETE FROM messages WHERE prospect_id = ANY($1::uuid[])`, [leads]);
   await db.query(`DELETE FROM conversations WHERE prospect_id = ANY($1::uuid[])`, [leads]);
-  await db.query(`DELETE FROM prospect_assessments WHERE prospect_id = ANY($1::uuid[])`, [leads]);
   await db.query(`DELETE FROM prospect_emails WHERE prospect_id = ANY($1::uuid[])`, [leads]);
   await db.query(`DELETE FROM prospects WHERE id = ANY($1::uuid[])`, [leads]); await closeDb();
 });

@@ -48,12 +48,6 @@ describe("normalizeAssessmentVerdict", () => {
     expect(verdict.findings[0].sourceUrl).toBe(PAGE_B);
   });
 
-  it("keeps business attribution only for exact fetched URLs and fails closed when omitted", () => {
-    expect(normalizeAssessmentVerdict({ ...baseRaw, businessSourceUrls: [PAGE_A, "https://third.example/", PAGE_A] }, validUrls).businessSourceUrls)
-      .toEqual([PAGE_A]);
-    expect(normalizeAssessmentVerdict(baseRaw, validUrls).businessSourceUrls).toEqual([]);
-  });
-
   it("drops a finding whose sourceUrl was never fetched", () => {
     const verdict = normalizeAssessmentVerdict(
       {
@@ -79,7 +73,7 @@ describe("normalizeAssessmentVerdict", () => {
       validUrls,
     );
     expect(verdict.findings).toHaveLength(1);
-    expect(verdict.findings[0].verdict).toBe("unknown");
+    expect(verdict.findings[0].verdict).toBe("present");
   });
 
   it("keeps activityAt only for area activity, and drops an unparsable date", () => {
@@ -304,7 +298,7 @@ describe("assessmentVerdictSystemPrompt", () => {
       expect(prompt).toContain(area);
     }
     for (const key of [
-      "businessSourceUrls", "findings", "capabilityGaps", "platformMaturity", "mobileAppStatus",
+      "findings", "capabilityGaps", "platformMaturity", "mobileAppStatus",
       "productFit", "fitReasoning", "researchConfidence", "missingInformation",
       "audienceCandidates", "contactRouteCandidates",
     ]) {

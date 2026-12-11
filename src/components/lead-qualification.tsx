@@ -39,11 +39,11 @@ export interface LeadQualificationView {
 }
 
 const tierStyle = {
-  tier_1: ["Tier 1", "border-emerald-700/25 bg-emerald-50 text-emerald-800", "Priority enrichment classification based on available reach and business information. Qualification still depends only on commercial signal selling and a published business email."],
-  other: ["Other", "border-sky-700/25 bg-sky-50 text-sky-800", "Qualified or classified provider without the optional Tier 1 enrichment. Missing information stays Unknown."],
-  email_no_website: ["Email · no website", "border-violet-700/25 bg-violet-50 text-violet-800", "A website is not required. This tier can qualify and count when commercial signal selling and a published business email are verified."],
-  category_b: ["Category B", "border-amber-700/25 bg-amber-50 text-amber-800", "Alternative-contact research classification. Without a publicly published business email, this prospect is disqualified and cannot count or receive outreach."],
-  excluded: ["Disqualified", "border-rose-700/25 bg-rose-50 text-rose-800", "At least one mandatory fact is missing or unverified, or the founder disqualified the prospect. Retained for research history."],
+  tier_1: ["Tier 1", "border-emerald-700/25 bg-emerald-50 text-emerald-800", "Priority provider: paid signals, official website and published business email, with an established Instagram or YouTube account."],
+  other: ["Other", "border-sky-700/25 bg-sky-50 text-sky-800", "Verified signal provider with an official website and published business email; established Instagram or YouTube reach is not verified."],
+  email_no_website: ["Email no website", "border-violet-700/25 bg-violet-50 text-violet-800", "Verified paid signal seller with an officially published email, but no official website. Eligible for founder-reviewed outreach; not counted towards qualified-lead targets."],
+  category_b: ["Category B", "border-amber-700/25 bg-amber-50 text-amber-800", "Alternative contact only. Kept for research; never emailed and never counted towards email-qualified targets."],
+  excluded: ["Excluded", "border-rose-700/25 bg-rose-50 text-rose-800", "Does not meet signal-seller requirements. Retained with its reason so it is not researched again."],
 } as const;
 const fitStyle = {
   high: ["High fit", "border-emerald-700/25 bg-emerald-50 text-emerald-800"],

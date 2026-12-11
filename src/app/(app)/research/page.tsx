@@ -171,7 +171,7 @@ export default async function ResearchPage({
   const suggestedName = suggestResearchJobName(existingNames);
 
   const brief = primaryJob
-    ? `Research job: ${primaryJob.name}\nJob ID: ${primaryJob.id}\nTarget: ${primaryJob.targetCount} qualified commercial trading-signal businesses with a publicly published business contact email\nAlready counted: ${primaryJob.verifiedCount}\nDrafts saved: ${primaryJob.draftCount}\nRemaining: ${primaryJob.remaining}\nSearch focus markets (optional classification): ${primaryJob.categories.join(", ")}\nRegions: ${primaryJob.regions}\n\nBefore doing anything, call get_instructions and read_product_truth through Nomeriq Growth. Then continue this exact target from the remaining count. Qualification requires only verified commercial signal-selling evidence AND a verified publicly published business contact email attributable to that business. No website, activity date, exact price, market classification, country, social presence, audience, platform or product-fit detail is required. Research the two mandatory facts first; record missing enrichment as Unknown. Call check_duplicate against the entire Growth database before saving. Save qualified prospects and prepare drafts only under the shared outreach rules. Never guess an email, never duplicate a business, and never send email.`
+    ? `Research job: ${primaryJob.name}\nJob ID: ${primaryJob.id}\nTarget: ${primaryJob.targetCount} qualified commercial trading-signal providers (eligible Tier 1 / Other Signal Provider with a published email and no duplicate)\nAlready counted: ${primaryJob.verifiedCount}\nDrafts saved: ${primaryJob.draftCount}\nRemaining: ${primaryJob.remaining}\nMarkets: ${primaryJob.categories.join(", ")}\nRegions: ${primaryJob.regions}\n\nBefore doing anything, call get_instructions and read_product_truth through Nomeriq Growth. Then continue this exact target from the remaining count. For every candidate, verify paid signals in forex, metals, crypto, indices, or commodities; find an official website and a publicly published business email with its source URL; call check_duplicate against the entire Growth database; then save_prospect and save_draft. Never guess an email, never duplicate an existing business, and never send email.`
     : "";
 
   return (
@@ -392,7 +392,7 @@ export default async function ResearchPage({
               <Card className="p-5">
                 <SectionHeading
                   title="The qualification gate"
-                  description="Qualification has exactly two mandatory facts. Gather optional enrichment afterward."
+                  description="Every counted lead must pass all four tests, not just mention a market."
                 />
                 <div className="mt-4 grid gap-4 sm:grid-cols-2">
                   <div>
@@ -401,8 +401,10 @@ export default async function ResearchPage({
                     </div>
                     <ul className="mt-2 space-y-1.5 text-12 leading-5 text-muted">
                       {[
-                        "Verified evidence that the business sells commercial trading signals",
-                        "Verified publicly published business contact email attributable to the business",
+                        "Genuinely sells signals in Forex, metals, crypto, indices or commodities",
+                        "Has an official website",
+                        "Publishes a business contact email with an exact source URL",
+                        "Shows evidence of paid subscriptions or VIP access",
                       ].map((item) => (
                         <li key={item} className="flex gap-2">
                           <CheckCircle2 size={11} className="mt-1 shrink-0 text-forest" />
@@ -417,10 +419,11 @@ export default async function ResearchPage({
                     </div>
                     <ul className="mt-2 space-y-1.5 text-12 leading-5 text-muted">
                       {[
-                        "Missing or unverified signal-selling evidence",
-                        "Missing or unverified published business email",
-                        "Guessed or fabricated email addresses",
-                        "Duplicate records (integrity protection)",
+                        "Brokers, education-only, stocks/options-only",
+                        "Indicators, bots, copy-trading only",
+                        "News sites or general communities",
+                        "Guessed emails or inactive businesses",
+                        "Email-no-website, Category B, excluded and unassessed records",
                       ].map((item) => (
                         <li key={item} className="flex gap-2">
                           <span className="mt-[7px] h-1 w-1 shrink-0 rounded-full bg-rust" />
