@@ -11,8 +11,6 @@ import { FOLDERS } from "@/lib/services/folders";
 import { POST as restPost } from "@/app/api/agent/v1/[action]/route";
 import { POST as mcpPost } from "@/app/api/mcp/route";
 import { GET as openapiGet } from "@/app/api/agent/openapi/route";
-import { LEAD_RULES_VERSION } from "@/lib/leads/model";
-import { addQualifiedOutreachAssessment } from "./helpers/qualified-outreach-fixture";
 
 const PREFIX = `agent-email-${crypto.randomUUID().slice(0, 8)}`;
 const actorIds: string[] = [];
@@ -49,26 +47,17 @@ beforeAll(async () => {
     [userId, `${PREFIX}@example.test`, hashPassword(crypto.randomUUID())]);
   const created = await createApiKey({ name: PREFIX, assistant: "hermes", scopes: key.scopes, userId });
   bearer = created.key; actorIds.push(created.id, userId);
-  const population = await db.query<{ id: string }>(`INSERT INTO prospects(id,business_name,name_key,domain_key,website_url,status,qualification_status,created_by_type,source_agent)
-    SELECT gen_random_uuid(),$1||'-'||g,$1||'-'||g,$1||'-'||g||'.example.test','https://'||$1||'-'||g||'.example.test','verified','verified','founder','unknown'
+  const population = await db.query<{ id: string }>(`INSERT INTO prospects(id,business_name,name_key,domain_key,status,qualification_status,created_by_type,source_agent)
+    SELECT gen_random_uuid(),$1||'-'||g,$1||'-'||g,$1||'-'||g||'.example.test','verified','verified','founder','unknown'
     FROM generate_series(1,507) g RETURNING id`, [PREFIX]);
   ids.push(...population.rows.map(row => row.id));
-  await db.query(`INSERT INTO prospect_emails(id,prospect_id,email,normalized_email,source_url,source_type,is_primary)
-    SELECT gen_random_uuid(),p.id,p.name_key||'@'||p.domain_key,p.name_key||'@'||p.domain_key,p.website_url||'/contact','official_website',true
-    FROM prospects p WHERE p.id=ANY($1::uuid[])`, [population.rows.map(row => row.id)]);
-  await db.query(`INSERT INTO prospect_assessments(id,prospect_id,rules_version,assessed_at,source_kind,eligibility,tier,findings,provenance_key)
-    SELECT gen_random_uuid(),p.id,$2,now(),'research','eligible','other',jsonb_build_array(
-      jsonb_build_object('area','paid_signals','summary','Synthetic public commercial signal evidence','sourceUrl',p.website_url||'/signals','observedAt',now(),'verdict','present'),
-      jsonb_build_object('area','email','summary','Synthetic published contact evidence','sourceUrl',p.website_url||'/contact','observedAt',now(),'verdict','present')),
-      gen_random_uuid()::text FROM prospects p WHERE p.id=ANY($1::uuid[])`, [population.rows.map(row => row.id), LEAD_RULES_VERSION]);
   candidateId = crypto.randomUUID(); dueId = crypto.randomUUID(); const archived = crypto.randomUUID(); ids.push(candidateId, dueId, archived);
-  await db.query(`INSERT INTO prospects(id,business_name,name_key,domain_key,website_url,status,qualification_status,created_by_type,archived_at)
-    VALUES($1,$4||'-candidate',$4||'-candidate',$4||'-candidate.example.test',NULL,'new','candidate','founder',NULL),
-    ($2,$4||'-due',$4||'-due',$4||'-due.example.test','https://'||$4||'-due.example.test','contacted','verified','founder',NULL),
-    ($3,$4||'-archived',$4||'-archived',$4||'-archived.example.test',NULL,'verified','verified','founder',now())`, [candidateId, dueId, archived, PREFIX]);
+  await db.query(`INSERT INTO prospects(id,business_name,name_key,domain_key,status,qualification_status,created_by_type,archived_at)
+    VALUES($1,$4||'-candidate',$4||'-candidate',$4||'-candidate.example.test','new','candidate','founder',NULL),
+    ($2,$4||'-due',$4||'-due',$4||'-due.example.test','contacted','verified','founder',NULL),
+    ($3,$4||'-archived',$4||'-archived',$4||'-archived.example.test','verified','verified','founder',now())`, [candidateId, dueId, archived, PREFIX]);
   await db.query(`INSERT INTO prospect_emails(id,prospect_id,email,normalized_email,source_url,source_type,is_primary)
-    VALUES(gen_random_uuid(),$1,$2,$2,'https://' || $3 || '-due.example.test/contact','official_website',true)`, [dueId, `${PREFIX}-due@example.test`, PREFIX]);
-  await addQualifiedOutreachAssessment(db, dueId, `https://${PREFIX}-due.example.test/signals`, `https://${PREFIX}-due.example.test/contact`);
+    VALUES(gen_random_uuid(),$1,$2,$2,'https://example.test/contact','official_website',true)`, [dueId, `${PREFIX}-due@example.test`]);
   const convo = crypto.randomUUID();
   await db.query(`INSERT INTO conversations(id,prospect_id,subject,last_inbound_at,last_message_at)
     VALUES($1,$2,'Private synthetic subject',NULL,NULL)`, [convo, candidateId]);
@@ -90,7 +79,6 @@ afterAll(async () => {
   await db.query(`DELETE FROM messages WHERE prospect_id=ANY($1::uuid[]) OR conversation_id IN (SELECT id FROM conversations WHERE prospect_id=ANY($1::uuid[]))`, [ids]);
   await db.query(`DELETE FROM conversations WHERE prospect_id=ANY($1::uuid[])`, [ids]);
   await db.query(`DELETE FROM drafts WHERE prospect_id=ANY($1::uuid[])`, [ids]);
-  await db.query(`DELETE FROM prospect_assessments WHERE prospect_id=ANY($1::uuid[])`, [ids]);
   await db.query(`DELETE FROM prospect_emails WHERE prospect_id=ANY($1::uuid[])`, [ids]);
   await db.query(`DELETE FROM prospects WHERE id=ANY($1::uuid[])`, [ids]);
   await db.query(`DELETE FROM api_keys WHERE created_by=$1`, [userId]);

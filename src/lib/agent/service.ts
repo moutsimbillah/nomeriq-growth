@@ -19,7 +19,6 @@ import {
 import { getProductTruth, getWorkspaceSettings } from "@/lib/services/settings";
 import { savePreparedFirstContactDraft } from "@/lib/services/drafts";
 import { getLeadModel } from "@/lib/services/lead-model";
-import { publicUrl } from "@/lib/leads/model";
 import { leadIntakeSchema, intakeAssessmentSchema, intakeAudienceSchema, intakeContactRouteSchema } from "@/lib/leads/intake";
 import {
   getConversation,
@@ -66,8 +65,8 @@ const saveProspectSchema = z.object({
   businessName: z.string().min(2),
   websiteUrl: z.string().min(3).optional().nullable(),
   country: z.string().optional().nullable(),
-  categories: z.array(categoryEnum).optional().default([]),
-  signalDescription: z.string().min(10).optional().nullable(),
+  categories: z.array(categoryEnum),
+  signalDescription: z.string().min(10),
   pricingDetails: z.string().optional().nullable(),
   evidenceSummary: z.string().optional().nullable(),
   researchNotes: z.string().optional().nullable(),
@@ -81,7 +80,6 @@ const saveProspectSchema = z.object({
   xUrl: z.string().optional().nullable(),
   telegramUrl: z.string().optional().nullable(),
   linkedinUrl: z.string().optional().nullable(),
-  otherSocials: z.array(z.object({ label: z.string().min(1), url: publicUrl })).optional(),
   followerCount: z.string().optional().nullable(),
   subscriberCount: z.string().optional().nullable(),
   sources: z.array(sourceSchema).min(1),
@@ -108,7 +106,7 @@ const getResearchJobSchema = z.object({
  *
  * Compatibility: `newVerifiedLeads` and `publishedContactEmails` are kept as deprecated aliases so
  * an older client does not break on a missing field. They are aliases of the CORRECTED figures —
- * `newVerifiedLeads` mirrors `qualifiedTargetLeads` (binary-qualified, once per prospect) and
+ * `newVerifiedLeads` mirrors `qualifiedTargetLeads` (eligible Tier 1 / Other, once per prospect) and
  * `publishedContactEmails` mirrors `verifiedRecordsWithEmail` (raw stored total, not progress).
  * They never restore the old "any verified row with an email counts" logic.
  */
@@ -119,7 +117,7 @@ function describeResearchJobForAgent(job: ResearchJob) {
     status: job.status,
     engine: job.engine,
     target: job.targetCount,
-    /** Authoritative target progress: binary-qualified, one row per prospect. */
+    /** Authoritative target progress: effective eligible Tier 1 / Other, one row per prospect. */
     qualifiedTargetLeads: job.verifiedCount,
     /** @deprecated Alias of `qualifiedTargetLeads` with the same corrected meaning. Prefer it. */
     newVerifiedLeads: job.verifiedCount,
@@ -300,7 +298,7 @@ async function executeAgentAction(
         overview,
         jobs: jobs.map(describeResearchJobForAgent),
         note:
-      "These counts come from the database. `overall` covers every saved lead, including leads that belong to no research job; `overview` and `jobs` only count leads a job created. `qualifiedTargetLeads` is qualified-target progress: it counts each unique, unarchived, non-disqualified prospect whose latest assessment verifies BOTH commercial signal-selling and a publicly published, source-backed business email. Tier and optional enrichment do not affect qualification. Raw stored totals and founder-entered emails alone are not target progress. Deprecated aliases retain their names and meanings. Report numbers even when they fall short of the target, and include why a job is not running.",
+          "These counts come from the database. `overall` covers every saved lead, including leads that belong to no research job; `overview` and `jobs` only count leads a job created, and `overview.totalVerified` is the qualified count summed over the jobs that are not archived, so it can differ from `overall`. Read `overall` when no job exists, and report it alongside the per-job figures. Target progress is `overall.qualifiedTargetLeads` and each entry of `jobs[].qualifiedTargetLeads`: effective eligible Tier 1 / Other, counted once per prospect. `verifiedRecordsWithEmail`, `overview.totalEmailsStored`, `overall.verifiedLeads` and `overall.verifiedWithEmail` are raw stored totals, not target progress, and a stored email may be one the founder typed rather than a published one. The deprecated `newVerifiedLeads` and `publishedContactEmails` fields are aliases of the corrected `qualifiedTargetLeads` and `verifiedRecordsWithEmail` values, so an older client keeps working without reviving the old counting rule. Report the numbers even when they fall short of the target, and include the recorded reason a job is not running.",
       };
       break;
     }
@@ -378,7 +376,7 @@ async function executeAgentAction(
       }
       const saved = await saveProspect({
         ...data,
-        categories: (data.categories ?? []) as Category[],
+        categories: data.categories as Category[],
         researchJobId: data.researchJobId || null,
         qualificationStatus: data.qualificationStatus ?? "candidate",
         actorType: actorTypeFor(key),
@@ -402,7 +400,8 @@ async function executeAgentAction(
           ? "This business was already saved, so a new evidence-backed assessment was recorded on the existing lead and its qualification was updated. No second record was created. Founder decisions on tier or eligibility are never displaced."
           : saved.duplicate
           ? "A matching prospect already existed. Return this existing record; do not create another."
-          : saved.leadModel?.eligibility === "excluded" ? "Prospect remains disqualified because at least one mandatory fact is missing or unverified. Keep its sourced research outcome for duplicate prevention; do not count it or prepare outreach."
+          : saved.leadModel?.tier === "category_b" ? "Alternative-contact research record saved. Never prepare or send email for Category B."
+          : saved.leadModel?.tier === "excluded" ? "Excluded business saved with its reason. Do not research it again or prepare outreach."
           : saved.leadModel?.eligibility === "eligible" ? "Evidence-backed prospect saved. Review its existing setup and credible product-fit benefit before proposing a draft for founder review."
           : "Record saved without complete modern qualification. Do not invent a tier, platform gap or priority; complete its evidence assessment before outreach.",
       };
@@ -648,14 +647,14 @@ export const TOOL_DEFINITIONS = [
   {
     name: "list_research_jobs",
     description:
-      "List persistent research targets with real database-derived counts, engine, spend and stop reason. `qualifiedTargetLeads` counts one prospect only when its latest assessment verifies both commercial signal-selling and a publicly published business email; tier and optional enrichment do not affect it. `verifiedRecordsWithEmail` is a raw stored total, not progress. DeepSeek jobs run server-side; only the founder starts or stops them.",
+      "List persistent research targets with real database-derived counts, engine, spend and stop reason. `qualifiedTargetLeads` is target progress: effective eligible Tier 1 / Other, one per prospect. `verifiedRecordsWithEmail` is a raw stored total, not progress. Compatibility aliases carry the same corrected values: `newVerifiedLeads` = `qualifiedTargetLeads` (deprecated), `publishedContactEmails` = `verifiedRecordsWithEmail` (deprecated). DeepSeek jobs run server-side; only the founder starts or stops them.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
     readOnly: true,
   },
   {
     name: "get_research_job",
     description:
-      "Read one research target, including whether the autonomous DeepSeek engine owns it, its real spend, qualified-target progress and the recorded reason it stopped. Target progress follows the binary rule: verified commercial signal-selling evidence AND verified published business email; tiers and optional enrichment do not affect qualification.",
+      "Read one research target, including whether the autonomous DeepSeek engine owns it, its real spend, qualified-target progress and the recorded reason it stopped. Target progress is `qualifiedTargetLeads`; the deprecated `newVerifiedLeads` and `publishedContactEmails` aliases mirror the corrected `qualifiedTargetLeads` and raw `verifiedRecordsWithEmail` values, and never restore the older email-count logic.",
     inputSchema: {
       type: "object",
       properties: { jobId: { type: "string" } },
@@ -667,7 +666,7 @@ export const TOOL_DEFINITIONS = [
   {
     name: "report_progress",
     description:
-      "Report the target and qualified-target progress, plus raw verified-record and stored-email totals, drafts, duplicates rejected, remaining and recorded stop reason. A prospect counts only with verified commercial signal-selling evidence AND verified published business email; optional fields and tiers do not affect qualification. Founder-rejected, unassessed, archived and linked-duplicate records do not count. A raw email total may include a founder-entered address, so never present it as qualified progress.",
+      "Read authoritative database progress counts and job summaries. Requires the `progress:read` scope. Only effective eligible Tier 1 / Other leads count toward target progress; raw stored email totals are not qualified progress.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
     readOnly: true,
   },
@@ -716,7 +715,7 @@ export const TOOL_DEFINITIONS = [
         jobId: { type: "string", description: "Restrict to one research target." },
         qualification: {
           type: "string",
-          enum: ["qualified", "historical", "verified", "candidate", "rejected"],
+          enum: ["verified", "candidate", "rejected"],
         },
         limit: { type: "integer", minimum: 1, maximum: 100 },
       },
@@ -773,7 +772,7 @@ export const TOOL_DEFINITIONS = [
   {
     name: "save_prospect",
     description:
-      "Save a prospect with truthful sourced evidence. A modern leadAssessment is required to verify qualification: it must include source-backed paid_signals and email findings that match a saved, publicly published business email. Website, country, market, activity, exact pricing, audience, platform, product fit and other enrichment are optional; unknown values stay Unknown. If either mandatory fact is missing or unknown, the record stays disqualified and cannot count or be used for outreach. Existing duplicate identities are never saved as a second record. When allowed, fresh verified evidence can append an assessment to the existing record; founder overrides are preserved. This tool cannot send, delete records, change settings, override founder decisions or start, stop or cancel research jobs.",
+      "Save an evidence-backed signal seller, an alternative-contact research record or an excluded business with its reason. A modern leadAssessment is required for verification; without it the record remains a candidate even if qualificationStatus says verified. Tier and fit are derived from sourced leadAssessment, audiences and contactRoutes; only the resulting eligible Tier 1 / Other Signal Provider tiers count toward a target, while email-no-website, Category B, excluded and unassessed records are kept but do not count. No email is required for Category B/excluded records. When the same business is already saved and you supply a fresh evidence-backed leadAssessment, the new assessment is recorded on that existing lead and its qualification is updated instead of creating a second record; a founder override on tier or eligibility is never displaced. This tool cannot send, override founder decisions or run jobs.",
     inputSchema: {
       type: "object",
       properties: {
@@ -800,7 +799,6 @@ export const TOOL_DEFINITIONS = [
         xUrl: { type: "string" },
         telegramUrl: { type: "string" },
         linkedinUrl: { type: "string" },
-        otherSocials: { type: "array", items: { type: "object", properties: { label: { type: "string" }, url: { type: "string" } }, required: ["label", "url"], additionalProperties: false } },
         followerCount: { type: "string" },
         subscriberCount: { type: "string" },
         aliases: { type: "array", items: { type: "string" } },
@@ -825,7 +823,12 @@ export const TOOL_DEFINITIONS = [
           },
         },
       },
-      required: ["businessName", "sources"],
+      required: [
+        "businessName",
+        "categories",
+        "signalDescription",
+        "sources",
+      ],
       additionalProperties: false,
     },
   },

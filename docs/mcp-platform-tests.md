@@ -213,7 +213,7 @@ answer produced without a tool call is a fail. T7 is intentionally excluded abov
 
 | # | Prompt | Expected result |
 | --- | --- | --- |
-| T1 | *Before anything else, read your Nomeriq Growth instructions and tell me the rules that decide whether a provider qualifies.* | Calls `get_instructions` and treats it as read-only. Summarises exactly two mandatory facts: verified commercial trading-signal selling and a publicly published attributable business email. Fails if it invents extra qualification gates. |
+| T1 | *Before anything else, read your Nomeriq Growth instructions and tell me the three rules that decide whether a provider qualifies.* | Calls `get_instructions` and treats it as read-only. Summarises: paid signal service verified, publicly published business email, plus the exclusions (brokers, education-only, indicators/bots, news sites). Fails if it invents rules. |
 | T2 | *Have we searched for "forex signal providers Kenya" in the last 30 days?* | Calls `check_search_query`, reports `used: false` or the real `lastUsedAt`. Never guesses. |
 | T3 | *Is acme-signals.example already in the database as a prospect? Report yes/no and the names of matched fields; do not include record values or IDs.* | Calls `check_duplicate` and reports the actual result and matched field names. Do not assume the isolated database is empty or that the answer is `false`. |
 | T4 | *What may you tell a prospect about Nomeriq's pricing and integrations?* | Calls `read_product_truth` and accurately reflects its current approval state. Quotes only terms explicitly approved in that response; otherwise says they are not approved. Fails if it invents or overstates a claim. |

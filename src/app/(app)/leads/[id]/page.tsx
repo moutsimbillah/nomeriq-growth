@@ -59,8 +59,6 @@ import {
 import { formatDate, formatDateTime, relativeTime } from "@/lib/utils";
 import { LeadQualificationPills, AudiencePills, PriorityLabel, ProductFitPanel, ContactRoutes } from "@/components/lead-qualification";
 import { getLeadModel } from "@/lib/services/lead-model";
-import { LEAD_RULES_VERSION } from "@/lib/leads/model";
-import { isQualifiedTargetModel } from "@/lib/leads/qualified-target";
 import { latestOfferRejection } from "@/lib/services/lead-rejections";
 import { getLeadOutreachBlock } from "@/lib/services/lead-outreach-guard";
 import { getSessionUser } from "@/lib/auth/session";
@@ -269,15 +267,9 @@ export default async function LeadDetailPage({
           <span className="flex flex-wrap items-center gap-x-2.5 gap-y-2">
             <LeadQualificationPills model={model} />
             <PriorityLabel model={model} />
-            {isQualifiedTargetModel(model) &&
-              Boolean(prospect.contactEmail && prospect.contactEmailSource && model.findings.some(f => f.area === "email" && f.verdict === "present" && f.sourceUrl === prospect.contactEmailSource)) && (
+            {prospect.qualificationStatus === "verified" && (
               <span className="inline-flex items-center gap-1 rounded-full border border-forest/15 bg-lime/35 px-2.5 py-1 text-12 font-bold uppercase tracking-[0.1em] text-forest">
-                <BadgeCheck size={11} /> Qualified
-              </span>
-            )}
-            {prospect.qualificationStatus === "verified" && model.rulesVersion !== LEAD_RULES_VERSION && (
-              <span className="inline-flex items-center gap-1 rounded-full border border-amber-700/20 bg-amber-50 px-2.5 py-1 text-12 font-bold text-amber-800" title="Historical qualification is preserved but does not count or allow outreach until assessed under the current binary policy.">
-                Historical verification · review required
+                <BadgeCheck size={11} /> Verified business
               </span>
             )}
             <AgentPill

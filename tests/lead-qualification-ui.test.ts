@@ -29,10 +29,10 @@ it("does not invent a tier, technology assessment, audience or score for existin
   expect(render("AudiencePills", { accounts: [] })).toContain("Audience unknown");
 });
 
-it("qualification tiers distinguish optional enrichment from disqualification", () => {
+it("all four outreach tiers have distinct pills, with Category B's no-email tooltip", () => {
   const html = ["tier_1", "other", "email_no_website", "category_b"].map(tier => render("TierPill", { tier }));
-  for (const label of ["Tier 1", "Other", "Email · no website", "Category B"]) expect(html.join(" ")).toContain(label);
-  expect(html[3]).toContain("disqualified");
+  for (const label of ["Tier 1", "Other", "Email no website", "Category B"]) expect(html.join(" ")).toContain(label);
+  expect(html[3]).toContain("never emailed");
   expect(html[0]).toContain("text-emerald-800");
   expect(html[1]).toContain("text-sky-800");
   expect(html[2]).toContain("text-violet-800");

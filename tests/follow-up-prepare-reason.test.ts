@@ -5,7 +5,6 @@ import { closeDb, getDb } from "@/lib/db/client";
 import { hashPassword } from "@/lib/auth/password";
 import { prepareFollowUpDraftOutcome } from "@/lib/services/followups";
 import { ensureWorkspaceDefaults } from "@/lib/services/settings";
-import { addQualifiedOutreachAssessment } from "./helpers/qualified-outreach-fixture";
 
 /**
  * Why the "Prepare due follow-ups" button prepared nothing.
@@ -40,7 +39,6 @@ async function seedLead(index: number, name: string): Promise<void> {
      VALUES (gen_random_uuid(), $1, $2, $2, $3, 'official_website', true)`,
     [id, email, `https://${domain}`],
   );
-  await addQualifiedOutreachAssessment(db, id, `https://${domain}/signals`, `https://${domain}`);
   const sentAt = new Date(Date.now() - (index + 12) * 86_400_000).toISOString();
   await db.query(
     `INSERT INTO conversations (id, prospect_id, subject, last_outbound_at, unread_count)
@@ -78,7 +76,6 @@ afterAll(async () => {
   const db = await getDb();
   await db.query(`DELETE FROM drafts WHERE prospect_id = ANY($1::uuid[])`, [leads]);
   await db.query(`DELETE FROM conversations WHERE prospect_id = ANY($1::uuid[])`, [leads]);
-  await db.query(`DELETE FROM prospect_assessments WHERE prospect_id = ANY($1::uuid[])`, [leads]);
   await db.query(`DELETE FROM prospect_emails WHERE prospect_id = ANY($1::uuid[])`, [leads]);
   await db.query(`DELETE FROM prospects WHERE id = ANY($1::uuid[])`, [leads]);
   await db.query(`DELETE FROM users WHERE id = $1`, [userId]);

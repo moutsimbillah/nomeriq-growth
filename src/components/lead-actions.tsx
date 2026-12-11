@@ -115,7 +115,7 @@ export function AddLeadButton({
   const [businessName, setBusinessName] = useState("");
   const [websiteUrl, setWebsiteUrl] = useState("");
   const [country, setCountry] = useState("");
-  const [categories, setCategories] = useState<Category[]>([]);
+  const [categories, setCategories] = useState<Category[]>(["forex"]);
   const [email, setEmail] = useState("");
   const [emailSourceUrl, setEmailSourceUrl] = useState("");
   const [signalDescription, setSignalDescription] = useState("");
@@ -235,12 +235,13 @@ export function AddLeadButton({
                 />
               </div>
               <div>
-                <label className="label">Official website (optional)</label>
+                <label className="label">Official website *</label>
                 <input
                   className={inputClass}
                   value={websiteUrl}
                   onChange={(event) => setWebsiteUrl(event.target.value)}
                   placeholder="https://example.com"
+                  required
                 />
               </div>
             </div>
@@ -275,7 +276,7 @@ export function AddLeadButton({
             </div>
 
             <div>
-              <div className="label">Trading markets (optional)</div>
+              <div className="label">Trading markets *</div>
               <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
                 {CATEGORIES.map((category) => {
                   const active = categories.includes(category.value);
@@ -302,7 +303,6 @@ export function AddLeadButton({
                   );
                 })}
               </div>
-              <p className="field-hint">Leave Unknown when the business’s market classification is not verified. Markets do not affect qualification.</p>
             </div>
 
             <div className="grid gap-3 sm:grid-cols-2">
@@ -338,7 +338,7 @@ export function AddLeadButton({
                 className="textarea min-h-[78px]"
                 value={signalDescription}
                 onChange={(event) => setSignalDescription(event.target.value)}
-                placeholder="What commercial trading signals do they sell? Add markets or delivery details only when verified."
+                placeholder="What exactly do they sell, in which markets, and how is it delivered?"
                 required
               />
             </div>
@@ -359,7 +359,7 @@ export function AddLeadButton({
                   className="textarea min-h-[70px]"
                   value={evidenceSummary}
                   onChange={(event) => setEvidenceSummary(event.target.value)}
-                  placeholder="Describe the evidence that this business commercially sells trading signals."
+                  placeholder="Why this is a genuine paid signal business, not a broker or education-only site."
                 />
               </div>
             </div>

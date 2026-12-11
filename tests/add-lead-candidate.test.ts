@@ -106,8 +106,8 @@ describe("manual Add Lead wording", () => {
     for (const old of ["Add verified lead", "Save verified lead", "Add a verified commercial signal provider", "Verified country"]) {
       expect(html).not.toContain(old);
     }
-    // Optional enrichment may say its value is unverified; the form must not offer verified status.
-    expect(html).not.toMatch(/(?:Add|Save) (?:a )?verified/i);
+    // The only mention of "verified" anywhere in the rendered form is the explicit negation.
+    expect(html.replace("not as verified", "")).not.toMatch(/verified/i);
   });
 
   it("the request body asks for candidate and invents no assessment evidence", () => {

@@ -2,7 +2,6 @@ import { getDb } from "@/lib/db/client";
 import { iso } from "@/lib/utils";
 import type { AgentTag, ChannelTag } from "@/lib/types";
 import { FOLDERS, folderFor, mailHistorySQL, realMailSQL, suppressionProjectionSQL, type FolderKey } from "./folders";
-import { qualifiedTargetPredicateSql } from "@/lib/leads/qualified-target";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
@@ -96,8 +95,7 @@ function latest(...values: (string | null)[]): string | null {
 export async function getFolderInbox(filters: InboxFilters = {}): Promise<FolderInbox> {
   const db = await getDb();
   // Qualification governs never-contacted research, not whether an existing email thread exists.
-  const conditions = [`(${qualifiedTargetPredicateSql("p")}
-    OR p.archived_at IS NOT NULL
+  const conditions = [`(p.qualification_status = 'verified'
     OR EXISTS (SELECT 1 FROM conversations ic WHERE ic.prospect_id = p.id)
     OR EXISTS (SELECT 1 FROM messages im WHERE im.prospect_id = p.id)
     OR EXISTS (SELECT 1 FROM drafts sd WHERE sd.prospect_id = p.id AND sd.status = 'sent'))`];

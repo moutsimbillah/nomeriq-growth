@@ -1,7 +1,5 @@
 import { getDb } from "@/lib/db/client";
 import { getProspect, saveProspect, checkDuplicate } from "@/lib/services/prospects";
-import { getLeadModel } from "@/lib/services/lead-model";
-import { isQualifiedTargetModel } from "@/lib/leads/qualified-target";
 import { generateDraftForProspect } from "@/lib/services/drafts";
 import { getProductTruth, getWorkspaceSettings } from "@/lib/services/settings";
 import {
@@ -44,50 +42,11 @@ import type { ResearchProvider } from "@/lib/deepseek/research-provider";
 import { isResearchAccountingError } from "@/lib/deepseek/research-errors";
 import type { Category, ResearchJob, ResearchTickResult } from "@/lib/types";
 import { domainFromUrl } from "@/lib/utils";
-import { isSharedIdentityHost } from "@/lib/leads/identity";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
 const SEARCH_RESULTS_PER_QUERY = 10;
 const MAX_QUERIES_PER_TICK = 3;
-
-function candidateProfileIdentity(url: string | null): { instagramUrl?: string; youtubeUrl?: string; telegramUrl?: string; xUrl?: string; linkedinUrl?: string; otherSocials?: { label: string; url: string }[] } {
-  if (!url) return {};
-  try {
-    const host = new URL(url).hostname.toLowerCase().replace(/^www\./, "");
-    if (host === "instagram.com") return { instagramUrl: url };
-    if (host === "youtube.com" || host === "youtu.be") return { youtubeUrl: url };
-    if (host === "t.me" || host === "telegram.me") return { telegramUrl: url };
-    if (host === "x.com" || host === "twitter.com") return { xUrl: url };
-    if (host === "linkedin.com") return { linkedinUrl: url };
-    if (isSharedIdentityHost(url)) return { otherSocials: [{ label: host, url }] };
-  } catch { /* malformed URLs are rejected by public-source validation later */ }
-  return {};
-}
-
-/** Search URLs are discovery evidence until the host can be tied to the named business. */
-function isPlausibleBusinessWebsite(url: string, businessName: string | null, siteName: string | null): boolean {
-  let host: string;
-  try {
-    const hostname = domainFromUrl(url) ?? "";
-    const labels = hostname.split(".");
-    // Test-only reserved example domains intentionally put the business slug
-    // in the first label. In ordinary domains, reject business-name matches
-    // that occur only in a tenant subdomain and compare the registrable label.
-    if (/\.example\.(com|test)$/i.test(hostname)) host = labels[0] ?? "";
-    else if (["co.uk", "org.uk", "ac.uk", "com.au", "net.au", "co.nz", "com.br", "co.in"].some(suffix => hostname.endsWith(`.${suffix}`))) host = labels[labels.length - 3] ?? "";
-    else host = labels.length > 2 ? (labels[labels.length - 2] ?? "") : (labels[0] ?? "");
-  } catch {
-    return false;
-  }
-  const hostParts = host.split(/[.-]/).filter((part) => part.length >= 4);
-  if (!hostParts.length) return false;
-  return [businessName, siteName].some((name) => {
-    const nameParts = (name ?? "").toLowerCase().split(/[^a-z0-9]+/).filter((part) => part.length >= 4);
-    return nameParts.some((namePart) => hostParts.some((hostPart) =>
-      namePart.includes(hostPart) || hostPart.includes(namePart)));
-  });
-}
 
 export interface EngineOptions {
   /** Injected in tests; otherwise resolved from the Lead research task assignment. */
@@ -580,14 +539,7 @@ async function discoverMore(input: {
       })
       .map((entry) => ({
         businessName: entry.title || null,
-        // A fetched search result does not become a business website merely
-        // because it is public. Known profile hosts are handled separately;
-        // other domains need a business-name/domain match before they can be
-        // used as first-party evidence.
-        websiteUrl: isSharedIdentityHost(entry.url)
-          || !isPlausibleBusinessWebsite(entry.url, entry.title || null, entry.siteName || null)
-          ? null
-          : entry.url,
+        websiteUrl: entry.url,
         sourceUrl: entry.url,
         searchQuery: planned.query,
         evidence: {
@@ -651,28 +603,25 @@ async function researchCandidate(input: {
   result: ResearchTickResult;
 }): Promise<{ saved: boolean; error: boolean; stop: string | null }> {
   const { job, provider, candidate, result } = input;
-  const discoveredUrl = candidate.websiteUrl ?? candidate.sourceUrl;
-  const discoveredIdentity = candidateProfileIdentity(discoveredUrl);
-  const candidateWebsite = Object.keys(discoveredIdentity).length ? null : candidate.websiteUrl;
   const label = candidateDisplayName({
     businessName: candidate.businessName,
-    websiteUrl: candidateWebsite,
+    websiteUrl: candidate.websiteUrl,
     domainKey: domainFromUrl(candidate.websiteUrl),
   });
 
-  if (!candidateWebsite && !discoveredUrl) {
+  if (!candidate.websiteUrl) {
     await setCandidateResult({
       candidateId: candidate.id,
       identityKey: candidate.identityKey,
       jobId: job.id,
       status: "failed",
-      lastError: "No attributable public business source was discovered for this candidate.",
+      lastError: "No website URL was discovered for this candidate.",
       releaseClaim: true,
     });
     await recordResearchEvent(job.id, "candidate_failed", {
       detail: {
         businessName: label,
-        error: "No attributable public business source was discovered for this candidate.",
+        error: "No website URL was discovered for this candidate.",
       },
       actorType: "deepseek",
     }).catch(() => undefined);
@@ -684,8 +633,7 @@ async function researchCandidate(input: {
   // Cheap, live duplicate gate before spending any fetch/model budget.
   const pre = await checkDuplicate({
     businessName: candidate.businessName,
-    websiteUrl: candidateWebsite,
-    ...discoveredIdentity,
+    websiteUrl: candidate.websiteUrl,
   });
   if (pre.length) {
     await setCandidateResult({
@@ -720,8 +668,7 @@ async function researchCandidate(input: {
     verified = await verifyCandidate({
       provider,
       businessName: candidate.businessName,
-      websiteUrl: candidateWebsite,
-      entryUrl: candidate.sourceUrl ?? discoveredUrl ?? undefined,
+      websiteUrl: candidate.websiteUrl,
       requirements: job.requirements,
       categories: job.categories as Category[],
     });
@@ -789,10 +736,13 @@ async function researchCandidate(input: {
     }).catch(() => undefined);
   }
 
-  // Only the binary-qualified pair is saved as a prospect. Missing either fact
-  // remains research history and never becomes an outreach candidate.
+  // A business that genuinely sells paid signals is saved even when it publishes
+  // no email — that is exactly the Category B (Telegram-only) case. Only a
+  // business that fails qualification, or that qualified but produced nothing
+  // saveable at all, is rejected outright.
   const hasEmail = Boolean(verified.contactEmail && verified.emailSourceUrl);
-  if (!verified.businessQualified || !hasEmail) {
+  const hasRoute = verified.contactRoutes.some((route) => route.officialStatus === "verified");
+  if (!verified.businessQualified || (!hasEmail && !hasRoute)) {
     await setCandidateResult({
       candidateId: candidate.id,
       identityKey: candidate.identityKey,
@@ -823,7 +773,7 @@ async function researchCandidate(input: {
     url: page.url,
     label:
       index === 0
-        ? verified.websiteUrl ? "Official website" : "Public business profile"
+        ? "Official website"
         : page.url.toLowerCase().includes("pric") ||
             page.url.toLowerCase().includes("plan")
           ? "Official pricing page"
@@ -845,9 +795,6 @@ async function researchCandidate(input: {
     ...(finding.activityAt ? { activityAt: finding.activityAt } : {}),
   });
   const assessmentFindings = (verified.verdict?.findings ?? []).map(toFinding);
-  // Qualification evidence must be explicit in the verified model findings.
-  // Do not synthesize either mandatory fact from a generic fetched page or a
-  // separately extracted address; saveProspect validates source attribution.
   const assessmentGaps = (verified.verdict?.capabilityGaps ?? []).map(toFinding);
 
   let saved;
@@ -863,7 +810,7 @@ async function researchCandidate(input: {
       country: verified.country,
       categories: verified.categories.length
         ? verified.categories
-      : [],
+        : (job.categories as Category[]),
       signalDescription: verified.signalDescription,
       pricingDetails: verified.pricingDetails,
       evidenceSummary: verified.evidenceSummary,
@@ -884,17 +831,15 @@ async function researchCandidate(input: {
         .join("\n"),
       email: verified.contactEmail,
       emailSourceUrl: verified.emailSourceUrl,
-      emailSourceType: verified.websiteUrl ? "official_website" : "public_profile",
-      instagramUrl: verified.identity.instagramUrl ?? discoveredIdentity.instagramUrl ?? null,
-      youtubeUrl: verified.identity.youtubeUrl ?? discoveredIdentity.youtubeUrl ?? null,
-      telegramUrl: verified.identity.telegramUrl ?? discoveredIdentity.telegramUrl ?? null,
-      xUrl: verified.identity.xUrl ?? discoveredIdentity.xUrl ?? null,
-      linkedinUrl: verified.identity.linkedinUrl ?? discoveredIdentity.linkedinUrl ?? null,
-      otherSocials: verified.identity.otherSocials.length ? verified.identity.otherSocials : discoveredIdentity.otherSocials ?? [],
+      emailSourceType: "official_website",
+      instagramUrl: verified.identity.instagramUrl,
+      youtubeUrl: verified.identity.youtubeUrl,
+      telegramUrl: verified.identity.telegramUrl,
+      xUrl: verified.identity.xUrl,
       sources,
       researchJobId: job.id,
-  // The backend derives qualification from the two mandatory evidence findings;
-  // this legacy status field never grants qualification.
+      // With an intake assessment, `saveProspect` derives the real qualification
+      // from the model's eligibility, so this is a floor, not an override.
       qualificationStatus: "candidate",
       actorType: "deepseek",
       leadAssessment: verified.verdict
@@ -975,14 +920,6 @@ async function researchCandidate(input: {
   }
 
   const prospectId = saved.prospect.id;
-  const currentModel = await getLeadModel(prospectId);
-  if (!isQualifiedTargetModel(currentModel)) {
-    result.processed += 1;
-    await setCandidateResult({ candidateId: candidate.id, identityKey: candidate.identityKey, jobId: job.id,
-      status: "rejected", prospectId, draftId: null, releaseClaim: true,
-      evidence: { reason: "Saved record lacks current-policy verified evidence for both mandatory facts." } });
-    return { saved: false, error: false, stop: null };
-  }
   result.saved += 1;
   result.processed += 1;
 

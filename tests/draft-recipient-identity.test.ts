@@ -4,7 +4,6 @@ import {ensureWorkspaceDefaults} from "@/lib/services/settings";
 import {saveProspect} from "@/lib/services/prospects";
 import {saveDraft,approveDraft} from "@/lib/services/drafts";
 import {hashPassword} from "@/lib/auth/password";
-import {assessmentFor} from "./helpers/lead-assessment";
 
 const ids:string[]=[];
 let db:DbClient,userId:string;
@@ -14,13 +13,13 @@ beforeAll(async()=>{
 });
 afterEach(()=>vi.restoreAllMocks());
 afterAll(async()=>{
-  for(const table of ["messages","conversations","drafts","prospect_assessments","prospect_emails","prospect_sources","prospect_aliases"])await db.query(`DELETE FROM ${table} WHERE prospect_id=ANY($1::uuid[])`,[ids]);
+  for(const table of ["messages","conversations","drafts","prospect_emails","prospect_sources","prospect_aliases"])await db.query(`DELETE FROM ${table} WHERE prospect_id=ANY($1::uuid[])`,[ids]);
   await db.query("DELETE FROM prospects WHERE id=ANY($1::uuid[])",[ids]);
   await db.query("DELETE FROM users WHERE id=$1",[userId]);await closeDb();
 });
 async function fixture(){
   const key=crypto.randomUUID(),domain=`${key}.draft-identity.test`;
-  const saved=await saveProspect({businessName:`Draft identity ${key}`,websiteUrl:`https://${domain}`,email:`info@${domain}`,emailSourceUrl:`https://${domain}/contact`,categories:["forex"],signalDescription:"Paid Forex signal subscription.",sources:[{url:`https://${domain}/pricing`,label:"Synthetic pricing"}],qualificationStatus:"verified",actorType:"seed",leadAssessment:assessmentFor(`https://${domain}`,{emailSourceUrl:`https://${domain}/contact`})});
+  const saved=await saveProspect({businessName:`Draft identity ${key}`,websiteUrl:`https://${domain}`,email:`info@${domain}`,emailSourceUrl:`https://${domain}/contact`,categories:["forex"],signalDescription:"Paid Forex signal subscription.",sources:[{url:`https://${domain}/pricing`,label:"Synthetic pricing"}],qualificationStatus:"verified",actorType:"seed"});
   expect(saved.created).toBe(true);ids.push(saved.prospect.id);
   const draftId=crypto.randomUUID();
   await db.query(`INSERT INTO drafts(id,prospect_id,kind,sequence,status,subject,body,recipient_email,created_by_type)

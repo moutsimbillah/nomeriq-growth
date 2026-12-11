@@ -3,7 +3,6 @@ import fs from "node:fs/promises";
 import { readFileSync } from "node:fs";
 
 import { closeDb, getDb } from "@/lib/db/client";
-import { addQualifiedOutreachAssessment } from "./helpers/qualified-outreach-fixture";
 import {
   getConversation,
   MESSAGE_BODY_PENDING_TEXT,
@@ -82,7 +81,6 @@ async function removeFixture() {
     `DELETE FROM conversations WHERE prospect_id IN (SELECT id FROM prospects WHERE name_key = $1)`,
     [NAME_KEY],
   );
-  await db.query(`DELETE FROM prospect_assessments WHERE prospect_id IN (SELECT id FROM prospects WHERE name_key=$1)`, [NAME_KEY]);
   await db.query(
     `DELETE FROM prospect_emails WHERE prospect_id IN (SELECT id FROM prospects WHERE name_key = $1)`,
     [NAME_KEY],
@@ -109,7 +107,6 @@ beforeAll(async () => {
              'https://northwind.example/contact', 'official_website')`,
     [prospectId],
   );
-  await addQualifiedOutreachAssessment(db, prospectId, "https://northwind.example/signals", "https://northwind.example/contact");
 
   const conversation = await db.query<{ id: string }>(
     `INSERT INTO conversations (id, prospect_id, subject, last_message_at, last_inbound_at)

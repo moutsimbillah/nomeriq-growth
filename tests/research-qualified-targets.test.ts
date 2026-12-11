@@ -1,7 +1,9 @@
 /**
- * Research targets count leads with the two mandatory findings and a matching published email.
- * Tier and optional enrichment do not gate qualification. Historical assessments under the old
- * rules version remain preserved and uncounted until reassessed.
+ * Research targets count only qualified leads (docs/lead-rules.md, "Targets"): effective Tier 1 and
+ * Other Signal Provider leads that are eligible. Email-no-website, Category B, excluded, unassessed,
+ * legacy and archived records are kept but never counted. Progress and completion read the same
+ * predicate; repeated saves, extra emails and extra assessments of one lead count once; later
+ * downgrades and historical founder overrides decide through the effective lead model.
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { closeDb, getDb } from "@/lib/db/client";
@@ -36,8 +38,7 @@ function payload(kind: Kind, jobId: string | null): SaveProspectInput {
   const checkedAt = now();
   const website = `https://${key}.example.test`, profile = `https://instagram.com/${key}`;
   const url = kind === "email_no_website" ? profile : website;
-  const emailSourceUrl = kind === "email_no_website" ? profile : `${website}/contact`;
-  const fact = (area: LeadFinding["area"]): LeadFinding => ({ area, summary: `Synthetic official ${area} evidence`, sourceUrl: area === "email" ? emailSourceUrl : kind === "email_no_website" ? profile : `${url}/${area}`, observedAt: checkedAt, verdict: "present" });
+  const fact = (area: LeadFinding["area"]): LeadFinding => ({ area, summary: `Synthetic official ${area} evidence`, sourceUrl: `${url}/${area}`, observedAt: checkedAt, verdict: "present" });
   const hasEmail = kind !== "category_b" && kind !== "excluded";
   return {
     businessName: `Qualified target ${kind} ${key}`,
@@ -45,9 +46,9 @@ function payload(kind: Kind, jobId: string | null): SaveProspectInput {
     instagramUrl: profile,
     categories: kind === "excluded" ? [] : ["forex"],
     signalDescription: "Synthetic official paid Forex VIP signals service",
-    sources: [{ url: kind === "email_no_website" ? profile : `${url}/signals`, label: "Official paid signals" }],
+    sources: [{ url: `${url}/signals`, label: "Official paid signals" }],
     email: hasEmail ? `owner@${key}.example.test` : null,
-    emailSourceUrl,
+    emailSourceUrl: kind === "email_no_website" ? profile : `${website}/contact`,
     emailSourceType: kind === "email_no_website" ? "official_social" : "official_website",
     actorType: "api",
     researchJobId: jobId,
@@ -68,7 +69,7 @@ async function save(kind: Kind, jobId: string | null, assessedAt?: string) {
   const saved = await saveProspect(input);
   expect(saved.created).toBe(true);
   prospectIds.add(saved.prospect.id);
-  expect(saved.leadModel?.tier).toBe(kind === "category_b" || kind === "excluded" ? "excluded" : kind);
+  expect(saved.leadModel?.tier).toBe(kind);
   return { id: saved.prospect.id, input };
 }
 
@@ -86,8 +87,8 @@ async function saveUnassessed(jobId: string) {
 }
 
 /**
- * A prior-policy lead with both recorded facts and a published email. The old assessment is retained
- * and must not count without a new assessment under the current rules version.
+ * A historical pre-lead-model "verified" lead with a published email and no assessment, inserted
+ * explicitly as the old data looks. No current save path is used or bypassed to create it.
  */
 async function insertLegacyVerified(jobId: string) {
   const db = await getDb();
@@ -96,15 +97,6 @@ async function insertLegacyVerified(jobId: string) {
     `INSERT INTO prospects (id, business_name, name_key, website_url, domain_key, categories, qualification_status, verified_at, status, research_job_id, created_by_type)
      VALUES ($1, $2, $3, $4, $5, '["forex"]'::jsonb, 'verified', now(), 'verified', $6, 'legacy')`,
     [id, `Legacy verified ${key}`, `legacy verified ${key}`, `https://${key}.example.test/`, `${key}.example.test`, jobId],
-  );
-  const observedAt = new Date(Date.now() - 86400000).toISOString();
-  await db.query(
-    `INSERT INTO prospect_assessments (id,prospect_id,rules_version,assessed_at,source_kind,eligibility,tier,findings,provenance_key)
-     VALUES ($1,$2,'lead-rules-2026-12-10',$3,'research','eligible','other',$4::jsonb,$5)`,
-    [crypto.randomUUID(), id, observedAt, JSON.stringify([
-      { area: "paid_signals", summary: "Prior sourced signal-selling evidence", sourceUrl: `https://${key}.example.test/signals`, observedAt, verdict: "present" },
-      { area: "email", summary: "Prior published email evidence", sourceUrl: `https://${key}.example.test/contact`, observedAt, verdict: "present" },
-    ]), crypto.randomUUID()],
   );
   prospectIds.add(id);
   await db.query(
@@ -163,7 +155,7 @@ afterAll(async () => {
 });
 
 describe("qualified target counts", () => {
-  it("counts qualified email-no-website leads equally; missing email, unassessed, legacy and archived records do not count", async () => {
+  it("counts only effective eligible Tier 1 / Other leads; every other kind is retained but not counted", async () => {
     const overallBefore = await getOverallLeadTotals();
     const overviewBefore = await getResearchOverview();
     const job = await newJob(50);
@@ -178,13 +170,13 @@ describe("qualified target counts", () => {
     await archiveProspect(archived.id, founderId);
 
     const after = (await getResearchJob(job.id))!;
-    expect(after.verifiedCount).toBe(3);
-    expect(after.remaining).toBe(47);
+    expect(after.verifiedCount).toBe(2);
+    expect(after.remaining).toBe(48);
     expect(after.status).toBe("active");
     // listResearchJobs reads the same JOB_SELECT.
-    expect((await listResearchJobs()).find(j => j.id === job.id)?.verifiedCount).toBe(3);
+    expect((await listResearchJobs()).find(j => j.id === job.id)?.verifiedCount).toBe(2);
     // The raw email total stays separate: verified, unarchived job leads with any email, whatever their tier.
-    expect(after.emailCount).toBe(4); // includes the legacy verified row; raw totals are not qualification
+    expect(after.emailCount).toBe(4);
 
     // Retained, not counted: every record still exists.
     const all = [tier1.id, other.id, emailNoWebsite.id, categoryB.id, excluded.id, unassessed, legacy, archived.id];
@@ -193,15 +185,15 @@ describe("qualified target counts", () => {
 
     // The SQL predicate and the effective lead-model reader agree on each lead.
     const members = await sqlQualified(all);
-    expect([...members].sort()).toEqual([tier1.id, other.id, emailNoWebsite.id].sort());
+    expect([...members].sort()).toEqual([tier1.id, other.id].sort());
     const models = await getLeadModels(all);
     for (const id of all.filter(id => id !== archived.id)) expect(members.has(id)).toBe(isQualifiedTargetModel(models.get(id)!));
     expect(isQualifiedTargetModel(models.get(archived.id)!)).toBe(true); // archived only drops out of the count
 
     const overallAfter = await getOverallLeadTotals();
-    expect(overallAfter.qualifiedTargetLeads - overallBefore.qualifiedTargetLeads).toBe(3);
+    expect(overallAfter.qualifiedTargetLeads - overallBefore.qualifiedTargetLeads).toBe(2);
     const overviewAfter = await getResearchOverview();
-    expect(overviewAfter.totalVerified - overviewBefore.totalVerified).toBe(3);
+    expect(overviewAfter.totalVerified - overviewBefore.totalVerified).toBe(2);
   });
 
   it("repeated saves, extra emails and repeated assessments of one lead count it once", async () => {
@@ -232,13 +224,13 @@ describe("qualified target counts", () => {
     const t = Date.now();
     const lead = await save("other", job.id, new Date(t - 120_000).toISOString());
     expect((await getResearchJob(job.id))!.verifiedCount).toBe(1);
-    // Later assessment without email evidence explicitly disqualifies the current classification.
+    // Later assessment without email evidence: eligibility unknown, no tier.
     await saveLeadAssessment(lead.id, { ...lead.input.leadAssessment!, assessedAt: new Date(t - 60_000).toISOString(), findings: lead.input.leadAssessment!.findings!.filter(f => f.area !== "email"), sourceKind: "research", provenanceKey: crypto.randomUUID() });
-    expect((await getLeadModel(lead.id)).tier).toBe("excluded");
+    expect((await getLeadModel(lead.id)).tier).toBeNull();
     expect((await getResearchJob(job.id))!.verifiedCount).toBe(0);
     // A back-dated eligible assessment saved afterwards is older by assessed_at, so it does not win.
     await saveLeadAssessment(lead.id, { ...lead.input.leadAssessment!, assessedAt: new Date(t - 90_000).toISOString(), sourceKind: "research", provenanceKey: crypto.randomUUID() });
-    expect((await getLeadModel(lead.id)).tier).toBe("excluded");
+    expect((await getLeadModel(lead.id)).tier).toBeNull();
     expect((await getResearchJob(job.id))!.verifiedCount).toBe(0);
     // A genuinely later eligible assessment counts again; every historical row is preserved.
     await saveLeadAssessment(lead.id, { ...lead.input.leadAssessment!, assessedAt: new Date(t - 30_000).toISOString(), sourceKind: "research", provenanceKey: crypto.randomUUID() });
@@ -248,7 +240,7 @@ describe("qualified target counts", () => {
     expect(Number((await db.query<{ n: string }>("SELECT count(*) AS n FROM prospect_assessments WHERE prospect_id=$1", [lead.id])).rows[0].n)).toBe(4);
   });
 
-  it("founder disqualification overrides remain effective; tier overrides never affect qualification", async () => {
+  it("historical tier/eligibility founder overrides win exactly as the lead model reads them", async () => {
     const job = await newJob(50);
     const promoted = await save("email_no_website", job.id);
     const demoted = await save("tier_1", job.id);
@@ -265,9 +257,9 @@ describe("qualified target counts", () => {
     expect(models.get(demoted.id)!.tier).toBe("excluded");
     expect(models.get(cleared.id)!.tier).toBe("email_no_website");
     const members = await sqlQualified([promoted.id, demoted.id, cleared.id]);
-    expect([...members].sort()).toEqual([promoted.id, cleared.id].sort());
+    expect([...members]).toEqual([promoted.id]);
     for (const [id, model] of models) expect(members.has(id)).toBe(isQualifiedTargetModel(model));
-    expect((await getResearchJob(job.id))!.verifiedCount).toBe(2);
+    expect((await getResearchJob(job.id))!.verifiedCount).toBe(1);
     // The current service still refuses new free-form tier overrides; history is untouched.
     await expect(setAssessmentOverride(promoted.id, { field: "tier", decision: "set", value: "tier_1", reason: "Try to promote", provenanceKey: crypto.randomUUID(), actorUserId: founderId })).rejects.toMatchObject({ code: "invalid_assessment_override" });
     const db = await getDb();
@@ -333,16 +325,16 @@ describe("qualified target counts", () => {
     const notCounted = await save("email_no_website", job.id);
     const current = (await getResearchJob(job.id))!;
     // Progress is the shared count; the stored-email figure is a raw total that includes both.
-    expect(current).toMatchObject({ verifiedCount: 2, emailCount: 2, remaining: 48 });
+    expect(current).toMatchObject({ verifiedCount: 1, emailCount: 2, remaining: 49 });
     const overview = await getResearchOverview();
     expect(overview.totalEmailsStored - jobsBefore).toBe(2);
     // Raw overall verified records include the non-target tier; qualified targets do not.
     const overall = await getOverallLeadTotals();
     expect(overall.qualifiedTargetLeads).toBeLessThan(overall.verifiedLeads);
-    // The website-less lead's snapshot remains qualified under the current policy.
+    // The not-counted lead's snapshot still reads as eligible under its own non-target tier.
     const model = await getLeadModel(notCounted.id);
     expect(model).toMatchObject({ tier: "email_no_website", eligibility: "eligible" });
-    expect(isQualifiedTargetModel(model)).toBe(true); // the email-no-website tier is qualified
+    expect(isQualifiedTargetModel(model)).toBe(false);
     expect((await getLeadModel(counted.id)).tier).toBe("tier_1");
   });
 });
@@ -350,16 +342,16 @@ describe("qualified target counts", () => {
 describe("refreshResearchJobStatus completes only on a genuine qualified target", () => {
   it("non-target records never complete a job; the second qualified lead completes it once", async () => {
     const job = await newJob(2);
-    await save("category_b", job.id);
+    await save("email_no_website", job.id);
     await save("category_b", job.id);
     await save("excluded", job.id);
     await saveUnassessed(job.id);
     await insertLegacyVerified(job.id);
-    await save("excluded", job.id);
+    await save("email_no_website", job.id);
     await refreshResearchJobStatus(job.id);
     let current = (await getResearchJob(job.id))!;
     expect(current).toMatchObject({ status: "active", verifiedCount: 0, completedAt: null });
-    expect(current.emailCount).toBeGreaterThanOrEqual(1); // raw emails alone never complete a target
+    expect(current.emailCount).toBeGreaterThanOrEqual(2); // raw emails alone never complete a target
     expect(await completedEvents(job.id)).toHaveLength(0);
 
     await save("tier_1", job.id);
@@ -438,7 +430,7 @@ describe("engine tick uses the shared qualified count", () => {
 
   it("does not complete early when only non-target records exist", async () => {
     const job = await newJob(1, "deepseek");
-    await save("category_b", job.id);
+    await save("email_no_website", job.id);
     await save("category_b", job.id);
     await insertLegacyVerified(job.id);
     await updateResearchJobStatus(job.id, "active");

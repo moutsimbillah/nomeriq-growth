@@ -17,7 +17,6 @@ import {
   linkedDuplicateFollowUpStopSql,
   realFollowUpInboundSql,
 } from "./linked-contact-policy";
-import { qualifiedTargetPredicateSql } from "@/lib/leads/qualified-target";
 
 /** The real-reply predicate lives in the shared linked-contact policy module; kept as a re-export. */
 export { realFollowUpInboundSql } from "./linked-contact-policy";
@@ -77,7 +76,6 @@ const FOLLOW_UP_CANDIDATE_SQL = `
           THEN (SELECT max(last_inbound_at) FROM conversations WHERE prospect_id=p.id) END) AS last_inbound_at
     ) activity ON true
     WHERE ($1::uuid IS NULL OR p.id=$1) AND p.archived_at IS NULL
-      AND ${qualifiedTargetPredicateSql("p")}
       AND NOT p.do_not_contact AND NOT p.follow_up_excluded
       AND NOT ${followUpRejectionRecommendationSql("p")}
       AND p.status NOT IN (${FOLLOW_UP_STOPPED_STATUSES_SQL})

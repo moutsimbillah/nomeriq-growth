@@ -153,10 +153,9 @@ export default async function LeadsPage({
             className="select w-auto min-w-[145px]"
           >
             <option value="">Qualification</option>
-            <option value="qualified">Qualified under current policy</option>
-            <option value="historical">Historical verification · review</option>
-            <option value="candidate">Pending evidence</option>
-            <option value="rejected">Disqualified / founder rejected</option>
+            <option value="verified">Verified</option>
+            <option value="candidate">Incomplete candidate</option>
+            <option value="rejected">Rejected</option>
           </select>
           <select
             name="hasEmail"

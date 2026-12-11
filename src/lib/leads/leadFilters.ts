@@ -41,7 +41,7 @@ const CHANNEL_SET = new Set<string>([...CHANNEL_TAGS, "unknown"]);
 const ADDED_SET = new Set<string>(ADDED_RANGES);
 const STATUS_SET = new Set<string>(PIPELINE);
 const CATEGORY_SET = new Set<string>(CATEGORIES.map((category) => category.value));
-const QUALIFICATION_SET = new Set<string>(["qualified", "historical", "candidate", "verified", "rejected"]);
+const QUALIFICATION_SET = new Set<string>(["candidate", "verified", "rejected"]);
 const TIER_SET = new Set(["tier_1", "other", "email_no_website", "category_b", "excluded", "unassessed"]);
 const FIT_SET = new Set(["high", "medium", "unknown", "low"]);
 
