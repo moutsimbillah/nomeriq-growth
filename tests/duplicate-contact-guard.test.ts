@@ -7,6 +7,7 @@ import { sendReply } from "@/lib/services/conversations";
 import { markProspectDuplicate } from "@/lib/services/prospect-duplicates";
 import { findDuplicateContactConflict } from "@/lib/services/duplicate-contact";
 import { ensureWorkspaceDefaults } from "@/lib/services/settings";
+import { addQualifiedOutreachAssessment } from "./helpers/qualified-outreach-fixture";
 
 /**
  * Founder rule: a send must never contact a business another lead already owns or is already in
@@ -45,15 +46,19 @@ async function account() {
 }
 async function lead(name: string, opts: { domain?: string; emails?: string[] } = {}) {
   const id = crypto.randomUUID(); leads.push(id);
+  const site = opts.domain ?? dom(id);
   await db.query(`INSERT INTO prospects (id,business_name,name_key,website_url,domain_key,status,created_by_type)
     VALUES ($1,$2,$3,$4,$5,'verified','legacy')`,
-    [id, name, `dupguard-${run}-${id}`, opts.domain ? `https://www.${opts.domain}/` : null, opts.domain ?? null]);
-  for (const email of opts.emails ?? []) await storeEmail(id, email);
+    [id, name, `dupguard-${run}-${id}`, `https://${site}/`, site]);
+  const emails = opts.emails ?? [`owner@${site}`];
+  for (const email of emails) await storeEmail(id, email);
+  if (emails.length) await addQualifiedOutreachAssessment(db, id, `https://${site}/signals`, `https://${site}/contact`);
   return id;
 }
 async function storeEmail(prospectId: string, email: string) {
+  const site = (await db.query<{ website_url: string }>("SELECT website_url FROM prospects WHERE id=$1", [prospectId])).rows[0]!.website_url.replace(/\/$/, "");
   await db.query(`INSERT INTO prospect_emails (id,prospect_id,email,normalized_email,source_url,source_type,is_primary)
-    VALUES (gen_random_uuid(),$1,$2,$2,'https://source.example/contact','official_website',false)`, [prospectId, email]);
+    VALUES (gen_random_uuid(),$1,$2,$2,$3,'official_website',false)`, [prospectId, email, `${site}/contact`]);
 }
 /** A pre-034 row: the future-write identity trigger did not exist when such overlaps were saved. */
 async function legacyEmail(prospectId: string, email: string) {
@@ -111,6 +116,7 @@ afterAll(async () => {
   await db.query(`DELETE FROM messages WHERE prospect_id=ANY($1::uuid[]) OR conversation_id IN (SELECT id FROM conversations WHERE prospect_id=ANY($1::uuid[]))`, [leads]);
   await db.query(`DELETE FROM drafts WHERE prospect_id=ANY($1::uuid[])`, [leads]);
   await db.query(`DELETE FROM conversations WHERE prospect_id=ANY($1::uuid[])`, [leads]);
+  await db.query(`DELETE FROM prospect_assessments WHERE prospect_id=ANY($1::uuid[])`, [leads]);
   await db.query(`DELETE FROM prospect_emails WHERE prospect_id=ANY($1::uuid[])`, [leads]);
   await db.query(`DELETE FROM suppressions WHERE prospect_id=ANY($1::uuid[])`, [leads]);
   await db.query(`UPDATE prospects SET sending_account_id=null WHERE id=ANY($1::uuid[])`, [leads]).catch(() => undefined);
@@ -172,7 +178,7 @@ describe("send-time cross-lead duplicate-contact guard", () => {
     const bDraft = await draft(b, `owner@${d}`, "follow_up", 1);
     expect(await send(aDraft)).toBe("duplicate_contact");
     await link(b, a);
-    expect(await send(bDraft)).toBe("duplicate_contact");
+    expect(await send(bDraft)).toBe("unqualified_lead");
     expect((await findDuplicateContactConflict({ prospectId: b, recipient: `owner@${d}` }, db))?.kind).toBe("duplicate_link");
     expect(await send(aDraft)).toBe("already_contacted");
     await history(a,`hello@${d}`);
@@ -215,7 +221,7 @@ describe("send-time cross-lead duplicate-contact guard", () => {
     const other = await lead("Other", { domain: dom("other-site") });
     const typed = await draft(other, `sales-team@${d}`);
     expect(await send(typed, true)).toBe("duplicate_contact");
-    expect((await db.query(`SELECT 1 FROM prospect_emails WHERE prospect_id=$1`, [other])).rows).toHaveLength(0);
+    expect((await db.query(`SELECT 1 FROM prospect_emails WHERE prospect_id=$1 AND normalized_email=$2`, [other, `sales-team@${d}`])).rows).toHaveLength(0);
     expect(await sideEffects(typed)).toEqual(none);
     expect(transport.to).toEqual([]);
   });
@@ -226,7 +232,7 @@ describe("send-time cross-lead duplicate-contact guard", () => {
     const other = await lead("Free other");
     const typed = await draft(other, `Jane.${run}@Gmail.com`);
     expect(await send(typed, true)).toBe("duplicate_contact");
-    expect((await db.query(`SELECT 1 FROM prospect_emails WHERE prospect_id=$1`, [other])).rows).toHaveLength(0);
+    expect((await db.query(`SELECT 1 FROM prospect_emails WHERE prospect_id=$1 AND normalized_email=$2`, [other, `jane.${run}@gmail.com`])).rows).toHaveLength(0);
     expect(await sideEffects(typed)).toEqual(none);
     await db.query(`UPDATE drafts SET recipient_email=$1 WHERE id=$2`, [`otherperson.${run}@gmail.com`, typed]);
     expect(await send(typed, true)).toBe("sandbox");
@@ -268,7 +274,7 @@ describe("send-time cross-lead duplicate-contact guard", () => {
     release();
     expect(await first).toBe("sandbox");
     expect(await sideEffects(bDraft)).toEqual(none);
-    expect((await db.query(`SELECT 1 FROM prospect_emails WHERE prospect_id=$1`, [b])).rows).toHaveLength(0);
+    expect((await db.query(`SELECT 1 FROM prospect_emails WHERE prospect_id=$1 AND normalized_email=$2`, [b, `beta@${d}`])).rows).toHaveLength(0);
     expect(transport.to).toEqual([`alpha@${d}`]);
   });
 
@@ -297,7 +303,7 @@ describe("send-time cross-lead duplicate-contact guard", () => {
     expect(await send(bDraft, true)).toBe("duplicate_contact");
     expect(injected).toBe(true);
     expect(await sideEffects(bDraft)).toEqual(none);
-    expect((await db.query(`SELECT 1 FROM prospect_emails WHERE prospect_id=$1`, [b])).rows).toHaveLength(0);
+    expect((await db.query(`SELECT 1 FROM prospect_emails WHERE prospect_id=$1 AND normalized_email=$2`, [b, `second@${d}`])).rows).toHaveLength(0);
     expect(transport.to).toEqual([]);
   });
 

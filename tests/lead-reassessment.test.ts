@@ -19,7 +19,8 @@ const key = () => `ra${crypto.randomUUID().replaceAll("-", "")}`;
 function assessment(eligible: boolean, keyName: string, checkedAt: string) {
   const website = `https://${keyName}.example.test`;
   const fact = (area: LeadFinding["area"]): LeadFinding => ({
-    area, summary: `Synthetic official ${area} evidence`, sourceUrl: `${website}/${area}`, observedAt: checkedAt, verdict: "present",
+    area, summary: `Synthetic official ${area} evidence`, sourceUrl: area === "email" ? `${website}/contact` : `${website}/${area}`, observedAt: checkedAt,
+    verdict: area === "email" && !eligible ? "absent" : "present",
   });
   return {
     assessedAt: checkedAt,

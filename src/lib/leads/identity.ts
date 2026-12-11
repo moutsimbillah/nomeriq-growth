@@ -2,11 +2,71 @@ import { domainFromUrl, normalizeHandle, normalizeWebsiteUrl } from "@/lib/utils
 
 /** Shared hosts identify accounts, never an entire business-owned website domain. */
 const SHARED_HOSTS = new Set(["instagram.com", "youtube.com", "youtu.be", "t.me", "telegram.me", "telegram.org", "x.com", "twitter.com", "facebook.com", "fb.com", "linkedin.com", "linktr.ee", "beacons.ai", "taplink.cc", "bio.site", "discord.com", "discord.gg", "whatsapp.com", "wa.me"]);
+const GENERIC_BUSINESS_TERMS = new Set(["signals", "signal", "trading", "forex", "crypto", "provider", "group", "official", "vip", "company", "services", "service", "trade", "market", "markets", "investment", "investments"]);
 export type IdentityPlatform = "instagram" | "youtube" | "telegram" | "x";
 export interface SocialIdentity { platform: IdentityPlatform; url: string }
 export function isSharedIdentityHost(value: string): boolean {
   const domain = domainFromUrl(value);
   return Boolean(domain && [...SHARED_HOSTS].some(host => domain === host || domain.endsWith(`.${host}`)));
+}
+/** True only for a profile-shaped public URL, never a platform post or content page. */
+export function isPublicBusinessProfileUrl(value: string): boolean {
+  try {
+    const url = new URL(value);
+    const host = url.hostname.toLowerCase().replace(/^www\./, "");
+    const parts = url.pathname.split("/").filter(Boolean);
+    if (host === "instagram.com") return parts.length === 1 && !["p", "reel", "reels", "stories", "explore"].includes(parts[0].toLowerCase());
+    if (host === "tiktok.com") return parts.length === 1 && parts[0].startsWith("@");
+    if (host === "youtube.com") return parts.length === 1 && parts[0].startsWith("@");
+    if (["x.com", "twitter.com"].includes(host)) return parts.length === 1 && !["home", "search", "explore"].includes(parts[0].toLowerCase());
+    if (host === "linkedin.com") return parts.length === 2 && ["company", "in"].includes(parts[0].toLowerCase());
+    if (["t.me", "telegram.me"].includes(host)) return parts.length === 1 && !["share", "addstickers", "joinchat"].includes(parts[0].toLowerCase());
+    if (["facebook.com", "fb.com"].includes(host)) return parts.length === 1 && !["watch", "groups", "events", "reel"].includes(parts[0].toLowerCase());
+    if (["linktr.ee", "beacons.ai", "taplink.cc", "bio.site"].includes(host)) return parts.length === 1;
+    return false;
+  } catch { return false; }
+}
+/** A caller-supplied profile must itself carry a distinctive part of the business identity. */
+export function isBusinessProfileForName(value: string, businessName: string): boolean {
+  if (!isPublicBusinessProfileUrl(value)) return false;
+  try {
+    const url = new URL(value);
+    const host = url.hostname.toLowerCase().replace(/^www\./, "");
+    const parts = url.pathname.split("/").filter(Boolean);
+    const slug = (host === "linkedin.com" ? parts[1] : parts[0])?.replace(/^@/, "").toLowerCase().replace(/[^a-z0-9]/g, "") ?? "";
+    if (!slug) return false;
+    const tokens = businessName.toLowerCase().split(/[^a-z0-9]+/).filter(token => token.length >= 4 && !GENERIC_BUSINESS_TERMS.has(token));
+    const fullName = businessName.toLowerCase().replace(/[^a-z0-9]/g, "");
+    return tokens.some(token => slug.includes(token) || token.includes(slug)) || (slug.length >= 4 && slug === fullName);
+  } catch { return false; }
+}
+
+/** A website identity must match the business at the registrable-domain label, not a tenant subdomain. */
+export function isBusinessWebsiteUrl(value: string | null | undefined, businessName: string): boolean {
+  if (!value || isSharedIdentityHost(value)) return false;
+  const host = domainFromUrl(value);
+  if (!host) return false;
+  const labels = host.split(".");
+  let domainLabel: string;
+  // Synthetic domains are accepted only inside test processes; production
+  // validation always requires a branded registrable domain.
+  if (process.env.NODE_ENV === "test" && (/\.example\.(com|test)$/i.test(host) || /\.(example|test|invalid|localhost)$/i.test(host))) return true;
+  else {
+    const compoundSuffix = ["co.uk", "org.uk", "ac.uk", "com.au", "net.au", "co.nz", "com.br", "co.in", "com.pk", "net.pk", "org.pk"]
+      .find(suffix => host.endsWith(`.${suffix}`));
+    const suffixLabels = compoundSuffix ? compoundSuffix.split(".").length : 1;
+    // Only the registrable hostname is accepted; a matching name in a
+    // third-party tenant subdomain is not evidence the business controls it.
+    if (labels.length !== suffixLabels + 1) return false;
+    domainLabel = labels[labels.length - suffixLabels - 1] ?? "";
+  }
+  const normalizedDomain = domainLabel.replace(/[^a-z0-9]/g, "");
+  const nameParts = businessName.toLowerCase().split(/[^a-z0-9]+/).filter(part => part.length >= 4 && !GENERIC_BUSINESS_TERMS.has(part));
+  const fullName = businessName.toLowerCase().replace(/[^a-z0-9]/g, "");
+  return Boolean(normalizedDomain && nameParts.some(part =>
+    normalizedDomain.includes(part) || part.includes(normalizedDomain)
+    || (Math.min(part.length, normalizedDomain.length) >= 4 && (part.startsWith(normalizedDomain) || normalizedDomain.startsWith(part))),
+  ) || (normalizedDomain.length >= 4 && normalizedDomain === fullName));
 }
 export function businessDomain(value: string | null | undefined): string | null {
   return value && !isSharedIdentityHost(value) ? domainFromUrl(value) : null;

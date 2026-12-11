@@ -145,7 +145,7 @@ export async function main(scope: SeedScope = resolveSeedScope(process.env.SEED_
       categories: ["forex", "metals", "crypto", "indices", "commodities"],
       regions: "Worldwide — prioritise non-English and under-researched markets",
       requirements:
-        "Only commercial trading-signal providers with a verified paid signal service and a publicly published business email. Exclude brokers, education-only, stocks/options-only, indicators, bots, copy-trading-only, news sites and general communities. One record per business; return existing records on duplicates.",
+        "Find businesses with verified commercial trading-signal sales and a publicly published, attributable business contact email. These are the only qualification criteria. Keep unverified candidates disqualified; never guess an email. Enrich optional details only when supported by evidence. Check duplicates before saving.",
       notes:
         "Seeded vertical slice contains two genuine providers. Continue through ChatGPT/Claude MCP or the Agent API; progress persists here.",
       userId,

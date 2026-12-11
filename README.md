@@ -24,7 +24,7 @@ The application is independent of the main Nomeriq platform: it has its own Git 
 - **Autonomous research engine**: run background prospect discovery, evidence checks, deduplication, saving and drafting from the application. The documented DeepSeek adapter uses Search and Fetch; other configured AI providers may have different capabilities and tool requirements. Research state is stored in PostgreSQL, with budget controls and resumable jobs.
 - **Research targets** persisted in PostgreSQL, with database-derived progress and a resumable brief for connected agents such as ChatGPT, Claude, or Hermes.
 - **Global deduplication** on domain, business name/aliases, contact email, Instagram, YouTube, X and Telegram. Unique indexes enforce identity even if an assistant skips the pre-check, and short-lived database claims let several workers research at once without duplicating a business. Generic inboxes (`info@`, `support@`, …) are valid contact addresses but never a deduplication key on their own.
-- **Evidence-first leads**: a verified lead cannot be saved without an official website, a published contact email, the exact email source URL and at least one public evidence source.
+- **Evidence-first leads**: qualification requires source-backed commercial signal-selling evidence and a publicly published business contact email attributable to the business. A website and all other enrichment are optional; missing facts stay Unknown.
 - **Product Truth** controlled by the founder, with claim warnings on AI drafts and a deliberate no-ceremony path for founder-written replies.
 - **Personalized first-contact drafts** with configured AI model APIs (OpenAI, Claude, DeepSeek or a compatible custom provider, where supported by the selected workflow), or a deterministic founder-style writer without an API key. Drafts are saved for human review.
 - **Email delivery** through IONOS SMTP (or another SMTP/IMAP provider) with encrypted credentials, rate caps, idempotency, opt-out footers and an explicit sandbox mode.
@@ -167,7 +167,7 @@ The route fails closed if `CRON_SECRET` is unset or the database is unreachable,
 1. A rotating query plan across markets × commercial intent (`VIP`, `subscription`, `monthly`, …) × 12 languages × surfaces (Instagram, Telegram, YouTube, Discord) issues DeepSeek **Search** calls.
 2. Result identities are recorded as candidates. A unique `(job_id, identity_key)` and short-lived `candidate_claims` rows make this duplicate-safe and multi-worker safe; claims expire automatically so a dead worker never blocks an identity.
 3. The worker claims pending candidates with `FOR UPDATE SKIP LOCKED`, fetches the site and same-domain follow-up pages through DeepSeek **Fetch**, and extracts emails only from what was actually retrieved.
-4. `assessSignalEvidence` requires **both** signal-product evidence and commercial/pricing evidence, and rejects brokers, indicator/bot sellers, education-only, stocks/options-only and news sites.
+4. `assessSignalEvidence` looks for evidence of commercial trading-signal selling. Qualification then requires only that evidence and a verified, publicly published business contact email attributable to the business. Market, seller type, website, activity, price details and other enrichment are not additional gates.
 5. Duplicates are checked before saving. A qualified lead is saved with `actorType: "deepseek"` and `qualificationStatus: "verified"`, then one first-contact draft is generated for founder review.
 
 ### Honesty rules encoded in the engine
@@ -230,7 +230,7 @@ The 14 workflow tests cover:
 
 The 21 engine tests cover:
 
-- **reaching the brief's 10-lead acceptance bar** — exactly 10 verified leads, each with a published email, its source URL, a website and one unsent draft, with broker decoys rejected
+- reaching target counts using verified commercial signal-selling evidence and a published business email; a website and optional enrichment are not required
 - **scaling the same target beyond 10** without duplicating earlier leads, and a completed target adding nothing on re-run
 - discovering, verifying, saving a lead with a draft, and recording itemized real cost
 - resuming an interrupted job from persisted state instead of restarting
@@ -239,7 +239,7 @@ The 21 engine tests cover:
 - recording each engine operation as real DeepSeek usage with cost
 - honouring the `search_prospects` filters it advertises (`jobId`, `qualification`)
 - email extraction that refuses model-invented addresses
-- evidence rules that reject brokers, indicator/bot sellers and education-only sites
+- evidence rules that require commercial signal-selling evidence and a published attributable email, while leaving optional business details unknown when unavailable
 - budget exhaustion pausing safely with progress preserved
 - terminal-state guards, cancellation, and honest `stopReason` reporting
 
@@ -255,7 +255,7 @@ A separate end-to-end harness runs the real provider adapter over HTTP against a
 node scripts/e2e-engine.mjs
 ```
 
-It creates a target, starts it, drives the worker through the cron route, and asserts lead creation, draft creation, itemized usage, cron auth enforcement and that no email was sent. It then runs the brief's acceptance bar itself: the stub serves 11 qualifying providers plus a broker, and the harness drives the real HTTP path to **10 verified leads with 10 drafts**, rejecting the broker and proving job spend equals the sum of its usage rows.
+It creates a target, starts it, drives the worker through the cron route, and asserts lead creation, draft creation, itemized usage, cron auth enforcement and that no email was sent. Qualification in the harness uses the same two mandatory facts as the portal and shared agent instructions.
 
 The production build is also validated:
 

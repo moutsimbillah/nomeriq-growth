@@ -5,6 +5,8 @@ import { closeDb, getDb } from "@/lib/db/client";
 import { hashPassword } from "@/lib/auth/password";
 import { prepareFollowUpDrafts } from "@/lib/services/followups";
 import { ensureWorkspaceDefaults, updateWorkspaceSettings } from "@/lib/services/settings";
+import { addQualifiedOutreachAssessment } from "./helpers/qualified-outreach-fixture";
+import { getLeadOutreachBlock } from "@/lib/services/lead-outreach-guard";
 
 /**
  * The 04:00 job must not turn a fresh import into hundreds of follow-up drafts overnight.
@@ -41,6 +43,7 @@ async function seed() {
        VALUES (gen_random_uuid(), $1, $2, $2, $3, 'official_website', true)`,
       [prospect.rows[0].id, email, `https://switch${index + 1}.example.test`],
     );
+    await addQualifiedOutreachAssessment(db, prospect.rows[0].id, `https://switch${index + 1}.example.test/signals`, `https://switch${index + 1}.example.test`);
     // lead 1 sent most recently: the cap must take the newest, not the oldest
     const sentAt = new Date(Date.now() - (index + 10) * 86_400_000).toISOString();
     await db.query(
@@ -72,6 +75,7 @@ afterAll(async () => {
   const db = await getDb();
   await db.query(`DELETE FROM drafts WHERE prospect_id = ANY($1::uuid[])`, [leads]);
   await db.query(`DELETE FROM conversations WHERE prospect_id = ANY($1::uuid[])`, [leads]);
+  await db.query(`DELETE FROM prospect_assessments WHERE prospect_id = ANY($1::uuid[])`, [leads]);
   await db.query(`DELETE FROM prospect_emails WHERE prospect_id = ANY($1::uuid[])`, [leads]);
   await db.query(`DELETE FROM prospects WHERE id = ANY($1::uuid[])`, [leads]);
   await db.query(`DELETE FROM users WHERE id = $1`, [userId]);
@@ -152,6 +156,8 @@ describe("automatic follow-ups", () => {
        VALUES (gen_random_uuid(), $1, $2, $2, 'https://switch-excluded.example.test', 'official_website', true)`,
       [excludedId, email],
     );
+    await addQualifiedOutreachAssessment(db, excludedId, `https://switch-excluded.example.test/signals`, `https://switch-excluded.example.test`);
+    expect(await getLeadOutreachBlock(excludedId)).toBeNull();
     const sentAt = new Date(Date.now() - 12 * 86_400_000).toISOString();
     await db.query(
       `INSERT INTO conversations (id, prospect_id, subject, last_outbound_at, unread_count)

@@ -271,6 +271,9 @@ const OFFICIAL_PROFILE_HOSTS: { platform: string; pattern: RegExp }[] = [
   { platform: "x", pattern: /(^|\.)(x\.com|twitter\.com)$/i },
   { platform: "linkedin", pattern: /(^|\.)linkedin\.com$/i },
   { platform: "linktree", pattern: /(^|\.)linktr\.ee$/i },
+  { platform: "facebook", pattern: /(^|\.)(facebook\.com|fb\.com)$/i },
+  { platform: "tiktok", pattern: /(^|\.)tiktok\.com$/i },
+  { platform: "discord", pattern: /(^|\.)(discord\.com|discord\.gg)$/i },
   { platform: "app_store", pattern: /(^|\.)apps\.apple\.com$/i },
   { platform: "play_store", pattern: /(^|\.)play\.google\.com$/i },
 ];
@@ -337,6 +340,11 @@ const OFFICIAL_PROFILE_PLATFORMS = new Set([
   "youtube",
   "telegram",
   "x",
+  "linkedin",
+  "linktree",
+  "facebook",
+  "tiktok",
+  "discord",
 ]);
 
 /** The platforms the lead model accepts as audience observations. */
@@ -385,6 +393,8 @@ export interface VerifiedCandidate {
     youtubeUrl: string | null;
     telegramUrl: string | null;
     xUrl: string | null;
+    linkedinUrl: string | null;
+    otherSocials: { label: string; url: string }[];
   };
   /** Audience observations that are ready to save, in lead-model shape. */
   audiences: {
@@ -430,19 +440,57 @@ export interface VerifiedCandidate {
  */
 export function officialEvidenceUrls(input: {
   siteDomain: string | null;
+  entryUrl?: string;
   pages: FetchedPage[];
   identity: VerifiedCandidate["identity"];
+  businessSourceUrls?: string[];
 }): string[] {
   const profiles = [
     input.identity.instagramUrl,
     input.identity.youtubeUrl,
     input.identity.telegramUrl,
     input.identity.xUrl,
+    input.identity.linkedinUrl,
+    ...input.identity.otherSocials.map(entry => entry.url),
   ].filter((value): value is string => Boolean(value));
   const profileKeys = new Set(profiles.map(profileKey));
+  const attributed = new Set((input.businessSourceUrls ?? []).map(profileKey));
   return input.pages
     .map((page) => page.url)
-    .filter((url) => isSameSiteOrigin(url, input.siteDomain) || profileKeys.has(profileKey(url)));
+    .filter((url) => attributed.has(profileKey(url))
+      && (isSameSiteOrigin(url, input.siteDomain) || profileKeys.has(profileKey(url)))
+      && (!isSocialHost(url) || isBusinessProfileUrl(url)));
+}
+
+function isSocialHost(value: string): boolean {
+  try {
+    const host = new URL(value).hostname.toLowerCase().replace(/^www\./, "");
+    return ["instagram.com", "youtube.com", "youtu.be", "t.me", "telegram.me", "x.com", "twitter.com", "linkedin.com", "facebook.com", "fb.com", "linktr.ee", "tiktok.com", "discord.com", "discord.gg"]
+      .some((platform) => host === platform || host.endsWith(`.${platform}`));
+  } catch {
+    return false;
+  }
+}
+
+/** Excludes social content pages; a platform URL is attributable only at a business-profile path. */
+function isBusinessProfileUrl(value: string): boolean {
+  try {
+    const url = new URL(value);
+    const host = url.hostname.toLowerCase().replace(/^www\./, "");
+    const parts = url.pathname.split("/").filter(Boolean);
+    if (host === "instagram.com") return parts.length === 1 && !["p", "reel", "reels", "stories", "explore"].includes(parts[0].toLowerCase());
+    if (host === "tiktok.com") return parts.length === 1 && parts[0].startsWith("@");
+    if (host === "youtube.com") return parts.length === 1 && /^(@|channel$|c$|user$)/i.test(parts[0]);
+    if (host === "youtu.be") return false;
+    if (host === "x.com" || host === "twitter.com") return parts.length === 1 && parts[0].toLowerCase() !== "home";
+    if (host === "linkedin.com") return parts.length === 2 && ["company", "in"].includes(parts[0].toLowerCase());
+    if (["t.me", "telegram.me"].includes(host)) return parts.length === 1 && !["share", "addstickers", "joinchat"].includes(parts[0].toLowerCase());
+    if (["facebook.com", "fb.com"].includes(host)) return parts.length === 1 && !["watch", "groups", "events", "reel"].includes(parts[0].toLowerCase());
+    if (host === "linktr.ee") return parts.length === 1;
+    return false;
+  } catch {
+    return false;
+  }
 }
 
 function profileKey(url: string): string {
@@ -506,7 +554,7 @@ export function discoverFollowUpLinks(input: {
 export interface VerifyCandidateInput {
   provider: ResearchProvider;
   businessName: string | null;
-  websiteUrl: string;
+  websiteUrl: string | null;
   requirements: string;
   categories: Category[];
   /** Overrides the homepage when a better official entry point is known. */
@@ -522,12 +570,12 @@ export interface VerifyCandidateInput {
  */
 
 /**
- * Fetches official pages, extracts published emails, applies the deterministic
- * signal/paid-assessment, then asks the model for a structured verdict.
+ * Fetches attributable public business sources, extracts published emails,
+ * then asks the model for a structured, source-backed assessment.
  *
  * The model can only ever *confirm* an email that was extracted from fetched
  * page content; it can never introduce one. Qualification requires both the
- * deterministic signal+paid evidence and the model's confirmation.
+ * sourced present signal-selling finding and a confirmed published email.
  */
 export async function verifyCandidate(
   input: VerifyCandidateInput,
@@ -567,7 +615,7 @@ export async function verifyCandidate(
 
   const origin = (() => {
     try {
-      return new URL(input.entryUrl ?? input.websiteUrl).origin;
+      return new URL(input.entryUrl ?? input.websiteUrl ?? "").origin;
     } catch {
       return null;
     }
@@ -672,7 +720,8 @@ export async function verifyCandidate(
     }
   };
 
-  await fetchInto(input.entryUrl ?? input.websiteUrl);
+  const entryUrl = input.entryUrl ?? input.websiteUrl;
+  if (entryUrl) await fetchInto(entryUrl);
 
   // Follow same-domain contact/pricing links found in the first page, then any
   // official profile the site publishes (social accounts, an app listing).
@@ -709,11 +758,28 @@ export async function verifyCandidate(
     for (const url of profilePages) await fetchInto(url);
   }
 
+  const entryIdentity: { instagramUrl?: string; youtubeUrl?: string; telegramUrl?: string; xUrl?: string; linkedinUrl?: string; otherSocials?: { label: string; url: string }[] } = (() => {
+    const entry = input.entryUrl ?? input.websiteUrl;
+    if (!entry) return {};
+    try {
+      const host = new URL(entry).hostname.toLowerCase().replace(/^www\./, "");
+      if (host === "instagram.com") return { instagramUrl: entry };
+      if (host === "youtube.com" || host === "youtu.be") return { youtubeUrl: entry };
+      if (host === "t.me" || host === "telegram.me") return { telegramUrl: entry };
+      if (host === "x.com" || host === "twitter.com") return { xUrl: entry };
+      if (host === "linkedin.com") return { linkedinUrl: entry };
+      if (host === "facebook.com" || host === "fb.com" || host === "linktr.ee" || host === "tiktok.com" || host === "discord.com" || host === "discord.gg") return { otherSocials: [{ label: host, url: entry }] };
+    } catch { /* the source is validated by the public URL gate */ }
+    return {};
+  })();
   const identity: VerifiedCandidate["identity"] = {
-    instagramUrl: firstOfficialUrl(officialLinks, "instagram"),
+    ...entryIdentity,
+    instagramUrl: firstOfficialUrl(officialLinks, "instagram") ?? entryIdentity.instagramUrl ?? null,
     youtubeUrl: firstOfficialUrl(officialLinks, "youtube"),
     telegramUrl: firstOfficialUrl(officialLinks, "telegram"),
     xUrl: firstOfficialUrl(officialLinks, "x"),
+    linkedinUrl: firstOfficialUrl(officialLinks, "linkedin") ?? entryIdentity.linkedinUrl ?? null,
+    otherSocials: [...(entryIdentity.otherSocials ?? []), ...[...officialLinks.values()].filter(entry => ["linktree", "facebook", "tiktok", "discord"].includes(entry.platform)).map(entry => ({ label: entry.platform, url: entry.url }))],
   };
 
   if (!pages.length) {
@@ -807,10 +873,6 @@ export async function verifyCandidate(
     };
   }
 
-  const modelConfirms =
-    verdict.isSignalProvider && verdict.sellsPaidSignals && !verdict.exclusionReason;
-  const qualified = assessment.qualified && modelConfirms;
-
   const contact = resolveContactEmail({
     extracted,
     modelEmail: verdict.contactEmail,
@@ -820,27 +882,24 @@ export async function verifyCandidate(
 
   const categories = verdict.categories.length
     ? verdict.categories
-    : input.categories;
-
-  const reason = !assessment.qualified
-    ? assessment.reason
-    : !modelConfirms
-      ? verdict.exclusionReason
-        ? `Excluded: ${verdict.exclusionReason}`
-        : "The model did not confirm a paid trading-signal offering."
-      : !contact
-        ? "No published business contact email was found on the official pages."
-        : "Verified: paid trading-signal offering with a published contact email.";
-
-  // A lead only counts when a real published email was located.
-  const finalQualified = qualified && Boolean(contact);
+      : [];
 
   // Findings the lead model will accept: only sources the business actually
   // publishes (its own site, or a profile it links to). A model-cited URL that
   // is neither is dropped here rather than failing the whole save.
-  const allowedSources = new Set(
-    officialEvidenceUrls({ siteDomain, pages, identity }),
-  );
+  const allowedSources = new Set(officialEvidenceUrls({ siteDomain, entryUrl: entryUrl ?? undefined, pages, identity, businessSourceUrls: verdict.businessSourceUrls }));
+  const modelConfirms = verdict.isSignalProvider && verdict.sellsPaidSignals;
+  const paidSignalEvidence = verdict.findings.some(finding =>
+    finding.area === "paid_signals" && finding.verdict === "present" && allowedSources.has(finding.sourceUrl));
+  // The keyword matcher helps discovery, but vocabulary or language is not a
+  // third qualification gate. Require the model's explicit sourced finding.
+  const qualified = modelConfirms && paidSignalEvidence && Boolean(contact && allowedSources.has(contact.sourceUrl));
+  const reason = !qualified
+    ? "Commercial trading-signal selling was not verified."
+    : !contact
+      ? "No published business contact email was found on the official pages."
+      : "Verified: commercial trading-signal selling with a published business contact email.";
+  const finalQualified = qualified && Boolean(contact);
   const sourceTime = new Date().toISOString();
   const toFinding = (finding: AssessmentVerdict["findings"][number]) => ({
     area: finding.area,

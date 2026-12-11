@@ -61,7 +61,8 @@ describe('append-only founder message linking', () => {
     const stored = (await db.query<{conversation_id:string}>(`SELECT conversation_id FROM messages WHERE id = $1`,[m])).rows[0];
     const conversation = await getConversation(stored.conversation_id);
     expect(conversation?.messages.find(row => row.id === m)?.addressLinkStatus).toBe(true);
-    expect(conversation?.replyTo).toBe((email as {email:string}).email);
+    expect(conversation?.replyTo).toBeNull();
+    expect(conversation?.blockedReason).toContain('both commercial signal selling and a publicly published business email');
     const audit = (await db.query<{metadata:object}>(`SELECT metadata FROM audit_log WHERE entity_id = $1`,[m])).rows[0];
     expect(JSON.stringify(audit.metadata)).not.toContain('Fixture message text');
   });

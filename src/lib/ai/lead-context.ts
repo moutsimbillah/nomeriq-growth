@@ -126,9 +126,9 @@ function assessmentBlock(prospect: ProspectDetail, model: LeadModel): string {
   const tierWords: Record<string, string> = {
     tier_1: "Tier 1 — priority provider",
     other: "Other signal provider",
-    email_no_website: "Email, no website (eligible, not counted toward targets)",
-    category_b: "Category B — alternative contact only; never emailed, saved as a research record",
-    excluded: "Excluded — does not meet the commercial signal requirements",
+    email_no_website: "Qualified signal seller with a published email; no website is known",
+    category_b: "Disqualified — no verified published business email; retained for research history",
+    excluded: "Disqualified — one or more mandatory qualification facts are missing or unverified",
   };
   const present = model.findings.filter((f) => f.verdict === "present").map((f) => f.area);
   const gaps = model.capabilityGaps.map((f) => `${f.area}: ${f.summary}`);

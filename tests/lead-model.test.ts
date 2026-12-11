@@ -37,7 +37,8 @@ async function lead(email = true, website = true) {
   ids.push(saved.prospect.id); return { id: saved.prospect.id, url: website ? url : profile, profile };
 }
 function qualified(url: string, extra: Record<string, unknown> = {}) {
-  return assessment({ eligibility: "eligible", findings: ["paid_signals", "markets", "email", "identity", "activity"].map(a => finding(a as LeadFinding["area"], `${url}/signals`)), ...extra });
+  const profileSource = url.includes("instagram.com") ? url : `${url}/signals`;
+  return assessment({ eligibility: "eligible", findings: [finding("paid_signals", profileSource), finding("email", url.includes("instagram.com") ? url : `${url}/contact`), ...(["markets", "identity", "activity"] as const).map(a => finding(a, profileSource))], ...extra });
 }
 it("approved additive migration is safe to re-run and does not reassess or alter existing leads", async () => {
   const f = await lead(); const db = await getDb();
@@ -66,15 +67,15 @@ it("a branded app alone does not make weak remaining infrastructure Low", () => 
   expect(supportedFit(assessment({ productFit: "low", platformMaturity: "integrated", mobileAppStatus: "verified_present", fitReasoning: "An app is present", findings: [finding("app")] }))).toBe("unknown");
   expect(supportedFit(assessment({ productFit: "high", platformMaturity: "fragmented", mobileAppStatus: "verified_present", fitReasoning: "The app does not solve the verified manual publishing gap", findings: [finding("app"), finding("delivery")], capabilityGaps: [finding("gap")] }))).toBe("high");
 });
-it("qualification derives tiers from all mandatory checks, not a supplied label", async () => {
+it("qualification requires only paid-signal and published-email evidence; other checks are diagnostic", async () => {
   const f = await lead(); const a = qualified(f.url);
   const saved = await saveLeadAssessment(f.id, a);
   expect(saved).toMatchObject({ tier: "other", eligibility: "eligible", productFit: "unknown", priorityProvisional: true });
-  expect(Object.values(saved.eligibilityChecks).every(Boolean)).toBe(true);
+  expect(saved.eligibilityChecks).toMatchObject({ paidSignals: true, publishedEmail: true, eligibleMarket: true, active: true });
   expect((await saveLeadAssessment(f.id, a)).assessmentId).toBe(saved.assessmentId);
   await expect(saveLeadAssessment(f.id, { ...a, fitReasoning: "Changed retry" })).rejects.toMatchObject({ code: "assessment_replay_conflict" });
-  const incomplete = qualified(f.url, { assessedAt: new Date().toISOString(), findings: [finding("markets", `${f.url}/signals`)] });
-  expect(await saveLeadAssessment(f.id, incomplete)).toMatchObject({ eligibility: "unknown", tier: null, priorityScore: null });
+  const sparse = qualified(f.url, { assessedAt: new Date().toISOString(), findings: [finding("paid_signals", `${f.url}/signals`), finding("email", `${f.url}/contact`)] });
+  expect(await saveLeadAssessment(f.id, sparse)).toMatchObject({ eligibility: "eligible", tier: "other", productFit: "unknown" });
 });
 it("uses the largest single verified account; unknown replaces the account's old count, never zero", async () => {
   const f = await lead();
@@ -88,16 +89,51 @@ it("uses the largest single verified account; unknown replaces the account's old
   expect(next.tier).toBe("other");
 
 });
-it("Category B retains all official contact routes and never becomes email-qualified", async () => {
+it("a signal seller with alternative routes but no published email is disqualified", async () => {
   const f = await lead(false);
   await saveContactRoute(f.id, { platform: "telegram", routeKind: "bot", routeUrl: "https://t.me/fixture_bot", officialStatus: "verified", checkedAt, sourceUrl: `${f.url}/contact`, provenanceKey: crypto.randomUUID() });
   await saveContactRoute(f.id, { platform: "website", routeKind: "form", routeUrl: `${f.url}/contact`, officialStatus: "verified", checkedAt, sourceUrl: `${f.url}/contact`, provenanceKey: crypto.randomUUID() });
-  const saved = await saveLeadAssessment(f.id, qualified(f.url));
-  expect(saved.tier).toBe("category_b"); expect(saved.contactRoutes).toHaveLength(2);
+  const saved = await saveLeadAssessment(f.id, { ...qualified(f.url), findings: [finding("paid_signals", `${f.url}/signals`)] });
+  expect(saved).toMatchObject({ tier: "excluded", eligibility: "excluded" }); expect(saved.contactRoutes).toHaveLength(2);
 });
-it("an officially published email without a website is retained outside counted tiers", async () => {
+it("a published email without verified signal-selling evidence is disqualified", async () => {
+  const f = await lead();
+  const saved = await saveLeadAssessment(f.id, assessment({
+    eligibility: "eligible",
+    findings: [finding("email", `${f.url}/contact`)],
+  }));
+  expect(saved).toMatchObject({ tier: "excluded", eligibility: "excluded" });
+  expect(saved.exclusionReason).toContain("Commercial trading-signal selling evidence is missing");
+});
+it("an unknown mandatory finding never grants qualification", async () => {
+  const f = await lead();
+  const saved = await saveLeadAssessment(f.id, assessment({
+    eligibility: "eligible",
+    findings: [finding("paid_signals", `${f.url}/signals`), { ...finding("email", `${f.url}/contact`), verdict: "unknown" }],
+  }));
+  expect(saved).toMatchObject({ tier: "excluded", eligibility: "excluded" });
+});
+it("an officially published email without a website qualifies and remains countable", async () => {
   const f = await lead(true, false);
-  expect((await saveLeadAssessment(f.id, qualified(f.url))).tier).toBe("email_no_website");
+  expect(await saveLeadAssessment(f.id, qualified(f.url))).toMatchObject({ tier: "email_no_website", eligibility: "eligible" });
+});
+it("qualifies an attributable LinkedIn business profile and prevents a duplicate profile record", async () => {
+  const key = crypto.randomUUID().replaceAll("-", "");
+  const profile = `https://www.linkedin.com/company/signals-${key}/`;
+  const first = await saveProspect({
+    businessName: `LinkedIn Signals ${key}`, websiteUrl: null, linkedinUrl: profile, categories: [],
+    email: `contact@signals-${key}.example.test`, emailSourceUrl: profile, emailSourceType: "public_profile",
+    signalDescription: "Sells commercial trading signals", sources: [{ url: profile, label: "Public business profile" }],
+    actorType: "seed", leadAssessment: { assessedAt: checkedAt, eligibility: "eligible", findings: [finding("paid_signals", profile), finding("email", profile)] },
+  });
+  ids.push(first.prospect.id);
+  expect(first.leadModel).toMatchObject({ tier: "email_no_website", eligibility: "eligible" });
+  const duplicate = await saveProspect({
+    businessName: `Different Label ${key}`, websiteUrl: null, linkedinUrl: profile, categories: [],
+    email: `other@different-${key}.example.test`, emailSourceUrl: profile, emailSourceType: "public_profile",
+    signalDescription: "Commercial signals", actorType: "api",
+  });
+  expect(duplicate).toMatchObject({ created: false, duplicate: true });
 });
 it("founder overrides and history survive subsequent research, and only the founder can override", async () => {
   const f = await lead();
@@ -115,6 +151,45 @@ it("founder overrides and history survive subsequent research, and only the foun
 it("new facts cannot be asserted using another business's official evidence", async () => {
   const f = await lead();
   await expect(saveLeadAssessment(f.id, qualified("https://not-this-business.example.test"))).rejects.toMatchObject({ code: "unlinked_assessment_source" });
+});
+it("does not let MCP assessment evidence self-designate a matching directory subdomain as official", async () => {
+  const id = crypto.randomUUID().replaceAll("-", "");
+  const url = `https://trading-signals.directory.com/${id}`;
+  await expect(saveProspect({
+    businessName: `Trading Signals ${id}`, websiteUrl: url, categories: [],
+    email: `contact@directory-${id}.com`, emailSourceUrl: `${url}/contact`, emailSourceType: "official_website",
+    signalDescription: "Sells paid trading signals", sources: [{ url: `${url}/pricing`, label: "Paid signals" }],
+    actorType: "api", leadAssessment: { assessedAt: checkedAt, eligibility: "eligible", findings: [finding("paid_signals", `${url}/pricing`), finding("email", `${url}/contact`)] },
+  })).rejects.toMatchObject({ code: "unlinked_assessment_source" });
+});
+it("does not accept a generic category word as proof that a supplied domain belongs to the business", async () => {
+  const url = "https://signals.com";
+  await expect(saveProspect({
+    businessName: "Trading Signals Provider", websiteUrl: url, categories: [],
+    email: "hello@signals.com", emailSourceUrl: `${url}/contact`, emailSourceType: "official_website",
+    signalDescription: "Sells paid trading signals", sources: [{ url: `${url}/pricing`, label: "Paid signals" }],
+    actorType: "api", leadAssessment: { assessedAt: checkedAt, eligibility: "eligible", findings: [finding("paid_signals", `${url}/pricing`), finding("email", `${url}/contact`)] },
+  })).rejects.toMatchObject({ code: "unlinked_assessment_source" });
+});
+it("does not accept a social post URL as a business profile or qualification source", async () => {
+  const id = crypto.randomUUID().replaceAll("-", "");
+  const post = `https://instagram.com/p/${id}/`;
+  await expect(saveProspect({
+    businessName: `Instagram Signals ${id}`, websiteUrl: null, instagramUrl: post, categories: [],
+    email: `contact@signals-${id}.example.test`, emailSourceUrl: post, emailSourceType: "public_profile",
+    signalDescription: "Sells paid trading signals", sources: [{ url: post, label: "Trading signals post" }],
+    actorType: "api", leadAssessment: { assessedAt: checkedAt, eligibility: "eligible", findings: [finding("paid_signals", post), finding("email", post)] },
+  })).rejects.toMatchObject({ code: "unlinked_assessment_source" });
+});
+it("does not let an unrelated public profile self-attribute to a different business", async () => {
+  const id = crypto.randomUUID().replaceAll("-", "");
+  const profile = "https://instagram.com/unrelated-brand-signals";
+  await expect(saveProspect({
+    businessName: `Different Provider ${id}`, websiteUrl: null, instagramUrl: profile, categories: [],
+    email: `contact@different-${id}.example.test`, emailSourceUrl: profile, emailSourceType: "public_profile",
+    signalDescription: "Sells paid trading signals", sources: [{ url: profile, label: "Public business profile" }],
+    actorType: "api", leadAssessment: { assessedAt: checkedAt, eligibility: "eligible", findings: [finding("paid_signals", profile), finding("email", profile)] },
+  })).rejects.toMatchObject({ code: "unlinked_assessment_source" });
 });
 it("checking a page today does not invent a recent activity event", () => {
   const event = finding("activity");
