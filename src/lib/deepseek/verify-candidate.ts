@@ -12,6 +12,7 @@ import {
 import type { ResearchProvider } from "./research-provider";
 import { isResearchAccountingError } from "./research-errors";
 import { domainFromUrl, normalizeHandle } from "@/lib/utils";
+import { sameBusinessWebsiteDomain } from "@/lib/leads/identity";
 import type { Category } from "@/lib/types";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -327,7 +328,7 @@ export function discoverOfficialProfileLinks(input: {
 /** True when a URL's origin is the candidate's own site. */
 export function isSameSiteOrigin(url: string, siteDomain: string | null): boolean {
   if (!siteDomain) return false;
-  return domainFromUrl(url) === siteDomain;
+  return sameBusinessWebsiteDomain(url, siteDomain);
 }
 
 /**
