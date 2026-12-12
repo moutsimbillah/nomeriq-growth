@@ -183,6 +183,28 @@ function httpUrl(value: string | null | undefined, field: string): string {
   }
 }
 
+function sameHttpUrl(left: string, right: string): boolean {
+  try { return new URL(left).href === new URL(right).href; }
+  catch { return false; }
+}
+
+function summaryNamesEmail(summary: string, email: string): boolean {
+  const text = summary.toLowerCase();
+  const address = email.toLowerCase();
+  let offset = 0;
+  while (true) {
+    const index = text.indexOf(address, offset);
+    if (index < 0) return false;
+    const before = text[index - 1] ?? "";
+    const after = text[index + address.length] ?? "";
+    const next = text[index + address.length + 1] ?? "";
+    const separatedBefore = !before || /\s/.test(before) || "([<{\"'".includes(before);
+    const separatedAfter = !after || /\s/.test(after) || ".,;:!?)]}>\"'".includes(after);
+    if (separatedBefore && separatedAfter && !(after === "." && /[a-z0-9-]/.test(next))) return true;
+    offset = index + 1;
+  }
+}
+
 /**
  * Applies a fresh, evidence-backed assessment to a lead Growth already holds.
  *
@@ -204,6 +226,7 @@ function httpUrl(value: string | null | undefined, field: string): string {
 export async function reassessProspect(input: {
   prospectId: string;
   intake: LeadIntake;
+  publishedEmail?: { email: string; sourceUrl: string; sourceType: NonNullable<SaveProspectInput["emailSourceType"]> } | null;
   actorType?: SaveProspectInput["actorType"];
   actorUserId?: string | null;
   actorKeyId?: string | null;
@@ -239,6 +262,49 @@ export async function reassessProspect(input: {
         409,
         "founder_override",
       );
+    }
+    let emailCorrection: { previousEmail: string | null; email: string; sourceUrl: string } | null = null;
+    if (input.publishedEmail) {
+      const email = normalizeEmail(input.publishedEmail.email);
+      if (!isEmail(email)) throw new AppError("Only a valid, publicly published business email can be saved.", 400, "invalid_published_email");
+      const previous = (await tx.query<{ email: string; source_type: string }>("SELECT email,source_type FROM prospect_emails WHERE prospect_id=$1 AND is_primary=true ORDER BY verified_at LIMIT 1", [input.prospectId])).rows[0];
+      const previousEmail = previous?.email ?? null;
+      // Routine reassessment often rediscovers the existing address. It is not
+      // an email correction and must not require the new-correction summary
+      // format; source attribution remains validated by the assessment below.
+      if (!previous || normalizeEmail(previousEmail!) !== email || previous.source_type === "founder_entered") {
+        const emailFinding = (assessment.findings ?? []).find(f => f.area === "email" && f.verdict === "present"
+          && sameHttpUrl(f.sourceUrl, input.publishedEmail!.sourceUrl)
+          && summaryNamesEmail(f.summary, email));
+        if (!emailFinding) throw new AppError("An email correction must match a present email finding that names this exact address and its public source URL.", 400, "email_evidence_mismatch");
+        const owner = (await tx.query<{ prospect_id: string }>("SELECT prospect_id FROM prospect_emails WHERE normalized_email=$1", [email])).rows[0];
+        if (owner && owner.prospect_id !== input.prospectId) throw new AppError("This published email is already attached to another prospect.", 409, "duplicate_email");
+        if (!owner) {
+          await tx.query("UPDATE prospect_emails SET is_primary=false WHERE prospect_id=$1 AND is_primary=true", [input.prospectId]);
+          await tx.query(`INSERT INTO prospect_emails (id,prospect_id,email,normalized_email,source_url,source_type,is_primary,verified_at)
+            VALUES ($1,$2,$3,$3,$4,$5,true,now())`, [crypto.randomUUID(), input.prospectId, email, input.publishedEmail.sourceUrl, input.publishedEmail.sourceType]);
+        } else {
+          await tx.query(`UPDATE prospect_emails SET is_primary=(normalized_email=$2),
+            source_url=CASE WHEN normalized_email=$2 THEN $3 ELSE source_url END,
+            source_type=CASE WHEN normalized_email=$2 THEN $4 ELSE source_type END,
+            verified_at=CASE WHEN normalized_email=$2 THEN now() ELSE verified_at END WHERE prospect_id=$1`,
+          [input.prospectId, email, input.publishedEmail.sourceUrl, input.publishedEmail.sourceType]);
+        }
+        await tx.query(`INSERT INTO prospect_sources (id,prospect_id,url,label,source_type,observed_at,notes)
+          SELECT $1,$2,$3,'Published contact email','website',now(),'Verified during evidence-backed reassessment'
+          WHERE NOT EXISTS (SELECT 1 FROM prospect_sources WHERE prospect_id=$2 AND url=$3)`, [crypto.randomUUID(), input.prospectId, input.publishedEmail.sourceUrl]);
+        const drafts = (await tx.query<{ id: string; subject: string; body: string }>(`UPDATE drafts SET recipient_email=$2,
+          status=CASE WHEN status='approved' THEN 'draft' ELSE status END,
+          approved_at=CASE WHEN status='approved' THEN NULL ELSE approved_at END,
+          approved_by=CASE WHEN status='approved' THEN NULL ELSE approved_by END,updated_at=now()
+          WHERE prospect_id=$1 AND status IN ('draft','approved') AND lower(trim(recipient_email))<>$2
+          RETURNING id,subject,body`, [input.prospectId,email])).rows;
+        for (const draft of drafts) await tx.query(`INSERT INTO draft_revisions
+          (id,draft_id,subject,body,recipient_email,warnings,edited_by,edited_by_type)
+          SELECT $1,$2,$3,$4,$5,warnings,$6,$7 FROM drafts WHERE id=$2`,
+          [crypto.randomUUID(),draft.id,draft.subject,draft.body,email,input.actorUserId ?? null,input.actorType ?? "api"]);
+        emailCorrection = { previousEmail, email, sourceUrl: input.publishedEmail.sourceUrl };
+      }
     }
     // Record the exact assessment and the rows this call adds, so the write can be reversed from the
     // audit log alone and not just from a restored backup.
@@ -314,6 +380,7 @@ export async function reassessProspect(input: {
         newRejectionReason: leadModel.exclusionReason,
         newStatus: after?.status ?? null,
         newVerifiedAt: after?.verified_at ?? null,
+        emailCorrection,
       })],
     );
     return leadModel;
@@ -380,6 +447,11 @@ export async function saveProspect(
       return reassessProspect({
         prospectId: duplicate[0].prospect.id,
         intake,
+        publishedEmail: email && input.emailSourceUrl ? {
+          email,
+          sourceUrl: input.emailSourceUrl,
+          sourceType: input.emailSourceType ?? "official_website",
+        } : null,
         actorType: input.actorType,
         actorUserId: input.actorUserId ?? null,
         actorKeyId: input.actorKeyId ?? null,

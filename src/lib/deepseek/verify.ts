@@ -1,4 +1,5 @@
 import { domainFromUrl, isEmail, normalizeEmail } from "@/lib/utils";
+import { sameBusinessWebsiteDomain } from "@/lib/leads/identity";
 import type { Category } from "@/lib/types";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -365,7 +366,7 @@ export function resolveContactEmail(input: {
 
 export function domainMatchesSite(url: string, siteDomain: string | null): boolean {
   if (!siteDomain) return false;
-  return domainFromUrl(url) === siteDomain;
+  return sameBusinessWebsiteDomain(url, siteDomain);
 }
 
 /**

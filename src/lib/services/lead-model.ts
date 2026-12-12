@@ -1,8 +1,8 @@
 import { getDb, type DbClient } from "@/lib/db/client";
-import { AppError, domainFromUrl, iso, json, normalizeHandle } from "@/lib/utils";
+import { AppError, iso, json, normalizeHandle } from "@/lib/utils";
 import { z } from "zod";
 import { checkDuplicate } from "@/lib/services/prospects";
-import { businessDomain, isBusinessProfileForName, isBusinessWebsiteUrl, isSharedIdentityHost, sharedProfileKey } from "@/lib/leads/identity";
+import { businessDomain, isBusinessProfileForName, isBusinessWebsiteUrl, isSharedIdentityHost, sameBusinessWebsiteDomain, sharedProfileKey } from "@/lib/leads/identity";
 import { assessmentSchema, audienceSchema, routeSchema, findingSchema, emptyLeadModel, establishedAudience, priorityFor, supportedFit, totalPriority, LEAD_RULES_VERSION, type AssessmentInput, type LeadModel, type LeadFinding, type LeadTier } from "@/lib/leads/model";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -37,7 +37,7 @@ function officialSource(value: string, lead: Row): boolean {
   try {
   const url = new URL(value);
   const website = lead.website_url ? new URL(lead.website_url) : null;
-  if (website && isBusinessWebsiteUrl(website.href, String(lead.business_name ?? "")) && !isSharedIdentityHost(url.href) && domainFromUrl(url.href) === domainFromUrl(website.href)) return true;
+  if (website && isBusinessWebsiteUrl(website.href, String(lead.business_name ?? "")) && isBusinessWebsiteUrl(url.href, String(lead.business_name ?? "")) && !isSharedIdentityHost(url.href) && sameBusinessWebsiteDomain(url.href, website.href)) return true;
   const otherSocials = json<{ url?: string }[]>(lead.other_socials, []).map(item => item.url).filter((source): source is string => Boolean(source));
   const profileUrls = [lead.website_url, lead.instagram_url, lead.youtube_url, lead.telegram_url, lead.x_url, lead.linkedin_url, ...otherSocials].filter((source): source is string => Boolean(source) && isSharedIdentityHost(source));
   return profileUrls.some((source: string) => {
