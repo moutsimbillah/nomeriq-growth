@@ -844,17 +844,7 @@ async function researchCandidate(input: {
     verdict: finding.verdict,
     ...(finding.activityAt ? { activityAt: finding.activityAt } : {}),
   });
-  const assessmentFindings = (verified.verdict?.findings ?? []).map(finding => {
-    const savedFinding = toFinding(finding);
-    if (finding.area !== "email" || finding.verdict !== "present" || !verified.contactEmail || !verified.emailSourceUrl) return savedFinding;
-    try {
-      if (new URL(finding.sourceUrl).href === new URL(verified.emailSourceUrl).href) {
-        const addressEvidence = ` Published address: ${verified.contactEmail}`;
-        return { ...savedFinding, summary: `${savedFinding.summary.slice(0, Math.max(0, 4000 - addressEvidence.length))}${addressEvidence}` };
-      }
-    } catch { /* The source validator below rejects malformed evidence. */ }
-    return savedFinding;
-  });
+  const assessmentFindings = (verified.verdict?.findings ?? []).map(toFinding);
   // Qualification evidence must be explicit in the verified model findings.
   // Do not synthesize either mandatory fact from a generic fetched page or a
   // separately extracted address; saveProspect validates source attribution.

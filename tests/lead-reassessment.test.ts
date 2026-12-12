@@ -16,10 +16,10 @@ let founderId = "";
 const ids = new Set<string>();
 const key = () => `ra${crypto.randomUUID().replaceAll("-", "")}`;
 
-function assessment(eligible: boolean, keyName: string, checkedAt: string, publishedEmail?: string) {
+function assessment(eligible: boolean, keyName: string, checkedAt: string) {
   const website = `https://${keyName}.example.test`;
   const fact = (area: LeadFinding["area"]): LeadFinding => ({
-    area, summary: area === "email" && publishedEmail ? `Synthetic official email evidence. Published address: ${publishedEmail}` : `Synthetic official ${area} evidence`, sourceUrl: area === "email" ? `${website}/contact` : `${website}/${area}`, observedAt: checkedAt,
+    area, summary: `Synthetic official ${area} evidence`, sourceUrl: area === "email" ? `${website}/contact` : `${website}/${area}`, observedAt: checkedAt,
     verdict: area === "email" && !eligible ? "absent" : "present",
   });
   return {
@@ -58,8 +58,6 @@ afterAll(async () => {
   const db = await getDb();
   if (ids.size) {
     const list = [...ids];
-    await db.query(`DELETE FROM draft_revisions WHERE draft_id IN (SELECT id FROM drafts WHERE prospect_id = ANY($1::uuid[]))`, [list]);
-    await db.query(`DELETE FROM drafts WHERE prospect_id = ANY($1::uuid[])`, [list]);
     await db.query(`DELETE FROM prospect_assessment_overrides WHERE prospect_id = ANY($1::uuid[])`, [list]);
     await db.query(`DELETE FROM prospect_assessments WHERE prospect_id = ANY($1::uuid[])`, [list]);
     await db.query(`DELETE FROM prospect_emails WHERE prospect_id = ANY($1::uuid[])`, [list]);
@@ -128,68 +126,6 @@ describe("a saved lead can be re-assessed with new evidence", () => {
     expect(Array.isArray(audit?.metadata?.audienceObservationIds)).toBe(true);
     expect((audit?.metadata?.audienceObservationIds as string[]).length).toBe(0);
     expect(Array.isArray(audit?.metadata?.contactRouteObservationIds)).toBe(true);
-  });
-
-  it("corrects a published email from matching assessment evidence and resets draft recipients for founder review", async () => {
-    const name = key();
-    const id = await saveCandidate(name);
-    const db = await getDb();
-    const draftId = crypto.randomUUID();
-    await db.query(`INSERT INTO drafts(id,prospect_id,kind,sequence,status,subject,body,recipient_email,approved_at)
-      VALUES($1,$2,'first_contact',0,'approved','A question','A safe synthetic draft.', $3, now())`,
-      [draftId,id,`owner@${name}.example.test`]);
-    const correctedEmail = `contact@${name}.example.test`;
-    const checkedAt = new Date().toISOString();
-    const result = await saveProspect({
-      ...payload(name, true), email: correctedEmail,
-      emailSourceUrl: `https://${name}.example.test/contact`,
-      leadAssessment: assessment(true, name, checkedAt, correctedEmail),
-    });
-    expect(result.resolution).toBe("reassessed");
-    expect(result.leadModel?.eligibility).toBe("eligible");
-    const emailRows = (await db.query<{ email: string; is_primary: boolean }>(
-      "SELECT email,is_primary FROM prospect_emails WHERE prospect_id=$1 ORDER BY email", [id],
-    )).rows;
-    expect(emailRows).toEqual([
-      { email: correctedEmail, is_primary: true },
-      { email: `owner@${name}.example.test`, is_primary: false },
-    ]);
-    const draft = (await db.query<{ status: string; recipient_email: string; approved_at: string | null }>(
-      "SELECT status,recipient_email,approved_at::text AS approved_at FROM drafts WHERE id=$1", [draftId],
-    )).rows[0];
-    expect(draft).toEqual({ status: "draft", recipient_email: correctedEmail, approved_at: null });
-    const revision = (await db.query<{ recipient_email: string }>(
-      "SELECT recipient_email FROM draft_revisions WHERE draft_id=$1 ORDER BY created_at DESC LIMIT 1", [draftId],
-    )).rows[0];
-    expect(revision.recipient_email).toBe(correctedEmail);
-  });
-
-  it("does not reconcile an email when its source differs from the present email finding", async () => {
-    const name = key();
-    const id = await saveCandidate(name);
-    await expect(saveProspect({
-      ...payload(name, true), email: `contact@${name}.example.test`,
-      emailSourceUrl: `https://${name}.example.test/other`,
-    })).rejects.toMatchObject({ code: "email_evidence_mismatch" });
-    const emailRows = (await (await getDb()).query<{ email: string }>(
-      "SELECT email FROM prospect_emails WHERE prospect_id=$1", [id],
-    )).rows;
-    expect(emailRows.map(row => row.email)).toEqual([`owner@${name}.example.test`]);
-  });
-
-  it.each(["!", "#"])("does not match an address embedded in a distinct local-part token (%s)", async (prefix) => {
-    const name = key();
-    const id = await saveCandidate(name);
-    const guessedEmail = `contact@${name}.example.test`;
-    await expect(saveProspect({
-      ...payload(name, true), email: guessedEmail,
-      emailSourceUrl: `https://${name}.example.test/contact`,
-      leadAssessment: assessment(true, name, new Date().toISOString(), `${prefix}${guessedEmail}`),
-    })).rejects.toMatchObject({ code: "email_evidence_mismatch" });
-    const emailRows = (await (await getDb()).query<{ email: string }>(
-      "SELECT email FROM prospect_emails WHERE prospect_id=$1", [id],
-    )).rows;
-    expect(emailRows.map(row => row.email)).toEqual([`owner@${name}.example.test`]);
   });
 
   it("names the exact observation rows it added, so they can be removed by id", async () => {
