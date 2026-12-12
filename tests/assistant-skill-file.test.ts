@@ -173,6 +173,16 @@ describe.each(platformFormats)("$platform / $format", ({ platform, format }) => 
 });
 
 describe("download compatibility and connection guidance", () => {
+  it("defers only an explicitly rejected unlinked assessment candidate", () => {
+    expect(ASSISTANT_SKILL).toContain("`save_prospect` returns the explicit error code `unlinked_assessment_source`");
+    expect(ASSISTANT_SKILL).toContain("record that exact code and the exact returned message");
+    expect(ASSISTANT_SKILL).toContain("defer only that candidate, and automatically continue with the next candidate");
+    expect(ASSISTANT_SKILL).toContain("Stop the mission for every other Growth tool error");
+    expect(ASSISTANT_SKILL).toContain("authentication, authorization or permission errors, database or systemic failures");
+    expect(ASSISTANT_SKILL).toContain("when a write's outcome is uncertain");
+    expect(ASSISTANT_SKILL).toContain("reconcile the outcome before retrying");
+  });
+
   it("preserves all legacy Claude builder signatures and defaults", () => {
     expect(loaderSkillFile()).toBe(buildPlatformSkillFile("claude", "loader"));
     expect(loaderSkillFile()).toBe(buildSkillFile(LOADER_SKILL_BODY));
