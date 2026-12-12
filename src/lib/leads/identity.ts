@@ -56,7 +56,10 @@ export function isBusinessProfileForName(value: string, businessName: string): b
     if (!slug) return false;
     const tokens = businessNameParts(businessName);
     const fullName = businessNameKey(businessName);
-    return tokens.some(token => slug === token) || (slug.length >= 4 && slug === fullName);
+    // High-entropy alphanumeric identifiers may be embedded in handles such as `signals-<UUID>`.
+    // Brand words, including short names, remain exact-only to avoid unrelated account matches.
+    return tokens.some(token => slug === token || (/^(?=.*[a-z])(?=.*\d)[a-z\d]{20,}$/.test(token) && slug.includes(token)))
+      || (slug.length >= 4 && slug === fullName);
   } catch { return false; }
 }
 
