@@ -173,10 +173,13 @@ describe.each(platformFormats)("$platform / $format", ({ platform, format }) => 
 });
 
 describe("download compatibility and connection guidance", () => {
-  it("defers only an explicitly rejected unlinked assessment candidate", () => {
-    expect(ASSISTANT_SKILL).toContain("`save_prospect` returns the explicit error code `unlinked_assessment_source`");
-    expect(ASSISTANT_SKILL).toContain("record that exact code and the exact returned message");
-    expect(ASSISTANT_SKILL).toContain("defer only that candidate, and automatically continue with the next candidate");
+  it("defers only exact save_prospect attribution rejections", () => {
+    expect(ASSISTANT_SKILL).toContain("For a `save_prospect` call only");
+    expect(ASSISTANT_SKILL).toContain("error code `unlinked_assessment_source` or exactly matches this existing attribution rejection message: `Assessment findings must come from this business's official site or linked profile.`");
+    expect(ASSISTANT_SKILL).toContain("Record the exact returned error code and message");
+    expect(ASSISTANT_SKILL).toContain("defer the affected candidate and automatically continue");
+    expect(ASSISTANT_SKILL).toContain("do not retry it or alter its identity or sources to force acceptance");
+    expect(ASSISTANT_SKILL).toContain("do not report it as saved or qualified");
     expect(ASSISTANT_SKILL).toContain("Stop the mission for every other Growth tool error");
     expect(ASSISTANT_SKILL).toContain("authentication, authorization or permission errors, database or systemic failures");
     expect(ASSISTANT_SKILL).toContain("when a write's outcome is uncertain");
@@ -228,13 +231,6 @@ describe("shared email rules", () => {
     expect(ASSISTANT_SKILL).toContain("`on_hold` — On hold");
     expect(ASSISTANT_SKILL).toContain("`archived` — Archived is a separate view");
     expect(ASSISTANT_SKILL).not.toContain("eleven folders");
-  });
-
-  it("limits attribution-error deferral to exact save_prospect responses", () => {
-    expect(ASSISTANT_SKILL).toContain("For a `save_prospect` call only");
-    expect(ASSISTANT_SKILL).toContain("error code `unlinked_assessment_source` or exactly matches this existing attribution rejection message: `Assessment findings must come from this business's official site or linked profile.`");
-    expect(ASSISTANT_SKILL).toContain("Stop the mission for every other Growth tool error");
-    expect(ASSISTANT_SKILL).toContain("preserve the exact error and reconcile the outcome before retrying");
   });
 
   it("requires full context, approved truth, safe names and founder review without wider actions", () => {
