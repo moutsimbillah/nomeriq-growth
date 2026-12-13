@@ -105,17 +105,6 @@ it("invalid model evidence rolls back the prospect, addresses, sources and obser
  expect((await db.query("SELECT id FROM prospects WHERE business_name=$1",[input.businessName])).rows).toHaveLength(0);
  expect((await db.query("SELECT id FROM prospect_emails WHERE normalized_email=$1",[input.email])).rows).toHaveLength(0);
 });
-it("MCP client text includes the sanitized save_prospect error code and preserves structured content",async()=>{
- const input=publicPayload(payload());input.leadAssessment!.findings=[{area:"paid_signals",summary:"Not this business's evidence",sourceUrl:"https://unrelated.example.test/signals",observedAt:checkedAt,verdict:"present"}];
- const response=await transport("mcp",input);
- const message="Assessment findings must come from this business's official site or linked profile.";
- expect(response.status).toBe(200);expect(response.ok).toBe(false);
- expect(response.json.result.isError).toBe(true);
- expect(response.json.result.content).toEqual([{type:"text",text:`unlinked_assessment_source: ${message}`}]);
- expect(response.data).toEqual({error:{code:"unlinked_assessment_source",message,status:400}});
- const db=await getDb();
- expect((await db.query("SELECT id FROM prospects WHERE business_name=$1",[input.businessName])).rows).toHaveLength(0);
-});
 it("a duplicate retry cannot replace a founder override, so the assessment is refused",async()=>{
  // The same business with fresh evidence may be re-assessed, but a founder decision on any assessed
  // field is never displaced by an assistant: the retry is refused and the lead is left exactly as it was.

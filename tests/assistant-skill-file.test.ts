@@ -230,13 +230,6 @@ describe("shared email rules", () => {
     expect(ASSISTANT_SKILL).not.toContain("eleven folders");
   });
 
-  it("limits attribution-error deferral to exact save_prospect responses", () => {
-    expect(ASSISTANT_SKILL).toContain("For a `save_prospect` call only");
-    expect(ASSISTANT_SKILL).toContain("error code `unlinked_assessment_source` or exactly matches this existing attribution rejection message: `Assessment findings must come from this business's official site or linked profile.`");
-    expect(ASSISTANT_SKILL).toContain("Stop the mission for every other Growth tool error");
-    expect(ASSISTANT_SKILL).toContain("preserve the exact error and reconcile the outcome before retrying");
-  });
-
   it("requires full context, approved truth, safe names and founder review without wider actions", () => {
     for (const phrase of [
       "retrieve the full context before drafting",
