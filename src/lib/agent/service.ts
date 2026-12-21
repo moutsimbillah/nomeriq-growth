@@ -17,7 +17,7 @@ import {
   getResearchJob,
 } from "@/lib/services/research";
 import { getProductTruth, getWorkspaceSettings } from "@/lib/services/settings";
-import { savePreparedFirstContactDraft } from "@/lib/services/drafts";
+import { savePreparedFirstContactDraft, getAgentPreparedDraft } from "@/lib/services/drafts";
 import { getLeadModel } from "@/lib/services/lead-model";
 import { publicUrl } from "@/lib/leads/model";
 import { leadIntakeSchema, intakeAssessmentSchema, intakeAudienceSchema, intakeContactRouteSchema } from "@/lib/leads/intake";
@@ -338,7 +338,10 @@ async function executeAgentAction(
       if (!prospectId) throw new AppError("prospectId is required.");
       const prospect = await getProspect(prospectId);
       if (!prospect) throw new AppError("Prospect not found.", 404, "prospect_not_found");
-      result = { prospect: { ...prospect, leadModel: await getLeadModel(prospect.id) } };
+      const preparedDraft = key.scopes.includes("drafts:write")
+        ? await getAgentPreparedDraft(prospect.id, actorKeyUuid(key), sanitizeClientName(key.name))
+        : null;
+      result = { prospect: { ...prospect, leadModel: await getLeadModel(prospect.id) }, preparedDraft };
       break;
     }
     case "check_duplicate": {

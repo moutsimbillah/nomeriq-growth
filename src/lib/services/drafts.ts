@@ -87,6 +87,26 @@ export async function getDraft(id: string): Promise<Draft | null> {
   return result.rows[0] ? mapDraft(result.rows[0]) : null;
 }
 
+/** Read only the unapproved first-contact draft for a prospect created by this key. */
+export async function getAgentPreparedDraft(
+  prospectId: string, keyId: string | null, client: string,
+): Promise<Pick<Draft, "id" | "prospectId" | "status" | "subject" | "body"> | null> {
+  if (!keyId || !client) return null;
+  const db = await getDb();
+  const result = await db.query<any>(
+    `SELECT d.id, d.prospect_id, d.status, d.subject, d.body FROM drafts d
+     JOIN prospects p ON p.id = d.prospect_id
+     WHERE d.prospect_id = $1 AND p.created_by_key_id = $2
+       AND p.archived_at IS NULL AND d.kind = 'first_contact'
+       AND d.status = 'draft' AND d.founder_edited = false
+       AND d.source_client = $3 LIMIT 1`,
+    [prospectId, keyId, client],
+  );
+  const row = result.rows[0];
+  return row ? { id: row.id, prospectId: row.prospect_id, status: row.status,
+    subject: row.subject, body: row.body } : null;
+}
+
 export async function getFirstContactDraft(
   prospectId: string,
 ): Promise<Draft | null> {
