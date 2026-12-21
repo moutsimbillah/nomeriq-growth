@@ -15,8 +15,8 @@ beforeAll(async () => {
     categories: ["forex"], qualificationStatus: "candidate", actorType: "api", actorKeyId: key.id });
   prospectId = saved.prospect.id; ids.push(prospectId);
   const db = await getDb();
-  await db.query(`INSERT INTO drafts (id,prospect_id,kind,sequence,status,subject,body,created_by_type,source_client)
-    VALUES ($1,$2,'first_contact',0,'draft','Fixture subject','Fixture body','api',$3)`,
+  await db.query(`INSERT INTO drafts (id,prospect_id,kind,sequence,status,subject,body,created_by_type,source_client,recipient_email)
+    VALUES ($1,$2,'first_contact',0,'draft','Fixture subject','Fixture body','api',$3,'fixture@example.test')`,
     [crypto.randomUUID(), prospectId, key.name]);
 });
 afterAll(async () => {
