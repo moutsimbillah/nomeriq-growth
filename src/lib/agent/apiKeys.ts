@@ -137,11 +137,14 @@ export async function listApiKeys() {
 
 export async function revokeApiKey(id: string): Promise<void> {
   const db = await getDb();
-  const result = await db.query(
-    `UPDATE api_keys SET revoked_at = now() WHERE id = $1 AND revoked_at IS NULL`,
-    [id],
-  );
-  if (!result.rowCount) throw new AppError("API key not found or already revoked.", 404);
+  await db.transaction(async (tx) => {
+    const result = await tx.query(
+      `UPDATE api_keys SET revoked_at = now() WHERE id = $1 AND revoked_at IS NULL`,
+      [id],
+    );
+    if (!result.rowCount) throw new AppError("API key not found or already revoked.", 404);
+    await tx.query("UPDATE nom9_research_enrollments SET encrypted_key = NULL WHERE api_key_id = $1", [id]);
+  });
 }
 
 export async function authenticateApiKey(
